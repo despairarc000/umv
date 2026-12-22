@@ -25,6 +25,7 @@ jobs:
       - run: cargo fmt --manifest-path native/Cargo.toml --check
       - run: cargo clippy --manifest-path native/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path native/Cargo.toml
+      - uses: android-actions/setup-android@v3
       - run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
       - run: bash scripts/build-native.sh
       - run: gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
