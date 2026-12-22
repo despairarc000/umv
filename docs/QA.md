@@ -6,3 +6,6 @@
 5. Verify local video can play, seek and leaves playback when returning to library; check image scales and unknown link safely opens or reports failure.
 6. Check CI tests, lint, APK artifact and all three native library ABIs. Run tagged release only after CI green.
 Known gaps: no Android runtime tests yet; no metadata enrichment, online native playback, URL canonicalization, durable background imports, collections, or production signing. Large-library pagination not implemented.
+
+## CI evidence
+2026-12-22: [run 51075536043](https://github.com/despairarc000/umv/actions/runs/51075536043) passed Rust formatting/Clippy/tests, cross-compilation, Android unit tests, lint and debug APK assembly/upload on source commit 9088537228935ca486f67e32575386e000113e84. [APK artifact archive](https://github.com/despairarc000/umv/actions/runs/51075536043/artifacts/17554408420). Device tests still pending.
