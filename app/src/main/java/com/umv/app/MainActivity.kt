@@ -20,6 +20,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.MediaItem as PlayerItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -171,11 +173,15 @@ class MainActivity : ComponentActivity() {
             if (item.kind == Kind.IMAGE) AsyncImage(File(path), contentDescription = item.title,
                 Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             else key(item.id) {
-                val player = remember { ExoPlayer.Builder(this).build().apply {
+                val exo = remember { ExoPlayer.Builder(this).build().apply {
                     setMediaItem(PlayerItem.fromUri(Uri.fromFile(File(path)))); prepare(); playWhenReady = true
                 } }
-                DisposableEffect(player) { onDispose { player.release() } }
-                AndroidView(factory = { PlayerView(it).apply { this.player = player } }, modifier = Modifier.fillMaxSize())
+                DisposableEffect(exo) {
+                    val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) exo.pause() }
+                    lifecycle.addObserver(observer)
+                    onDispose { lifecycle.removeObserver(observer); exo.release() }
+                }
+                AndroidView(factory = { PlayerView(it).apply { player = exo } }, modifier = Modifier.fillMaxSize())
             }
         } else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(if (item.url != null) "This item is an online reference." else "Local media is unavailable.")
