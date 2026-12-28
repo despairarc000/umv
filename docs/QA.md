@@ -13,9 +13,15 @@ Instrumented tests in `app/src/androidTest` use a disposable directory and a tes
 | Check | Evidence/status |
 | --- | --- |
 | JVM suites | 41/41 passed by independent local compiler/JUnit run |
-| Android application compile, lint and local packaging | Final Gradle run: 58 tasks, BUILD SUCCESSFUL; 0 lint errors, one available-version warning for the pinned AndroidX test runner (1.6.2). Local Kotlin-fallback QA APK assembled and its package, signer v1/v2, alignment, SHA and permissions verified. The app-native Rust ABI libraries were not built locally; full native CI remains required for the published QA artifact. |
-| Android test APK compilation and emulator | Fixture sources compile independently and via actual Gradle; Android runtime pending. Use workflow dispatch with run_emulator_tests=true if hosted KVM is available |
+| Android application compile, lint and local packaging | Final Gradle run: 58 tasks, BUILD SUCCESSFUL; 0 lint errors, one available-version warning for the pinned AndroidX test runner (1.6.2). Local Kotlin-fallback QA APK assembled and its package, signer v1/v2, alignment, SHA and permissions verified. The app-native Rust ABI libraries were not built locally; full native CI subsequently passed for the published QA artifact (see below). |
+| Android test APK compilation and emulator | Fixture sources compile independently and via actual Gradle; hosted Android test APK assembly passed. Android runtime pending. Use workflow dispatch with run_emulator_tests=true if hosted KVM is available |
 | Physical Android | Pending test by owner |
+
+## Verified full-native QA artifact
+
+2026-12-28: [hosted run 52235430920](https://github.com/despairarc000/umv/actions/runs/52235430920) completed successfully for exact source commit `84277acb5d7b7762f489982681c13627d67373d4`. Rust formatting, Clippy and tests, native cross builds, Gradle Android unit/lint, app and instrumented test APK assembly, QA package/three native ABIs/alignment/signature/checksum/permissions and artifact upload all succeeded. The emulator instrumentation step was explicitly skipped (opt-in); physical Android remains unverified.
+
+[Download compressed UMV QA APK and verification receipt](https://github.com/despairarc000/umv/actions/runs/52235430920/artifacts/18026465765). GitHub archive size: 12,868,750 bytes; SHA-256 of **archive**: `6a80c091ce954ec2393d26a43c5c1cb8ac137caf4b2088b24d5654fe9c53de71`; expires 2027-03-28. The archive's receipt identifies exact inner APK SHA-256, signing certificate and source commit. The local fallback's checksum above is **not** the checksum of the published native APK.
 
 ## Disposable QA device checklist
 
