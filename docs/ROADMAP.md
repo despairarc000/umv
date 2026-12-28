@@ -1,0 +1,15 @@
+# UMV development sequence
+
+## Current slice: usable local vault
+
+The 0.2 slice prioritizes keeping actual authorized photos/videos offline rather than presenting bookmarks as completed files. Shared files and the document chooser use the same typed intake pipeline. Explicit offline/online/missing state, attach/repair/export, pagination, filtered sessions, cancellation and recovery behaviors are implemented; [QA](QA.md) defines evidence and outstanding checks.
+
+## Next gated batches
+
+1. **Validate user workflow**: finish CI and exact APK evidence, then device matrix (share permissions/rotation, low-storage, mixed batch, media viewing, accessibility). Fix observed issues before broader feature work.
+2. **Data protection**: complete user-driven backup/export of metadata and blobs, restore verification, storage dashboard, explicit trash and revision-safe cleanup. Establish a stable owner-controlled signing key and prove same-sign upgrades on a test installation. The current copy export is not a whole-vault backup.
+3. **Authorized import expansion**: direct import of public, permissioned file URLs only if authorization, transfer-size/MIME checks and user-controlled connectivity behavior can be validated; sites that provide only share URLs remain honest bookmarks. No protected downloads, credential scraping, DRM circumvention, or unsupported promises. Keep metadata and file availability independent.
+4. **Organization and rediscovery**: collections/tags, notes, archive, bulk actions, stored filters, timeline, configurable timed shuffle and playback history. Benchmark large libraries and low-end device memory.
+5. **Optional improvements**: richer viewer controls, accessibility, optional biometric privacy, user-requested on-device OCR and similarity. Evaluate offline-only baseline before optional sync.
+
+Keep GitHub as the durable source of truth. Read architecture and the latest QA/diary checkpoint before starting a new batch. Record what changed, which test actually ran, its exact scope and known gaps; avoid repeated investigations when evidence already exists.

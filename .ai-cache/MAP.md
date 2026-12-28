@@ -1,11 +1,10 @@
 # UMV project map
-Repository: despairarc000/umv. Initial MVP source locations:
-- app/src/main/AndroidManifest.xml — share targets, launcher.
-- app/src/main/java/com/umv/app/ShareActivity.kt — import dispatch.
-- VaultStore.kt — SQLite and app-private copy/hash.
-- MediaRules.kt — URL validation/source and type, JNI wrapper.
-- MainActivity.kt — Compose list, filters, playback, shuffle.
-- native/src/lib.rs — native shuffle key.
-- scripts/build-native.sh and .github/workflows/android.yml — native ABI build and CI.
-- docs/ — requirements, architecture and QA.
-Verification: map generated from planned initial source tree; build/runtime pending.
+Repository: despairarc000/umv. Start with README, docs/ARCHITECTURE.md, docs/QA.md and docs/ROADMAP.md.
+- app/src/main/AndroidManifest.xml — share targets, launcher, local-first privacy.
+- ShareActivity.kt, imports/ — typed shared or chosen-media intake.
+- VaultStore.kt, VaultBlobStore.kt, MediaAvailability.kt — persistent rows, digest copy and migration.
+- LibraryQuery.kt, LibrarySession.kt, MediaRules.kt — paging, filtering, shuffle and URL validation.
+- ui/ and MainActivity.kt — Compose screens and lifecycle-retained state.
+- app/src/test and app/src/androidTest — actual unit tests and Android test fixtures.
+- native/src/lib.rs, scripts/build-native.sh, .github/workflows/android.yml — JNI build and CI/QA archive.
+Evidence and status: docs/QA.md. No unverified device result is promoted to working functionality.

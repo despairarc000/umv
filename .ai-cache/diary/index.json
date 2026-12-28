@@ -3,7 +3,11 @@
     {
       "path": ".ai-cache/diary/0001.md",
       "entries": 4
+    },
+    {
+      "path": ".ai-cache/diary/0002.md",
+      "entries": 1
     }
   ],
-  "latest": ".ai-cache/diary/0001.md"
+  "latest": ".ai-cache/diary/0002.md"
 }

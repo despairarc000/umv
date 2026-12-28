@@ -2,5 +2,6 @@
   "repository": "despairarc000/umv",
   "verifiedSourceCommit": "9088537228935ca486f67e32575386e000113e84",
   "verifiedCiRun": 51075536043,
-  "status": "CI green; Android runtime pending"
+  "status": "Last verified pre-upgrade CI green. Current 0.2 slice local Gradle Compose compile, 41/41 unit tests, Android test source compile and lint 0 errors; local fallback APK assembled and signed; runtime/native verification pending.",
+  "currentBase": "0009ee907c0ccb9e00df1adeb70638a62c4b8628"
 }

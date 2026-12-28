@@ -2,6 +2,7 @@
 ## Product
 One private library for content shared from any Android source. Share → save → rediscover. No account, paid backend, advertising or mandatory AI. Android 6+; prioritize low-end devices.
 ## Release scope
+Latest implementation and verification: [roadmap](ROADMAP.md), [architecture](ARCHITECTURE.md), [QA](QA.md). The 0.2 local-vault slice implements typed intake, explicit bookmark/offline/missing state, bounded repair/attachment, individual export, paged queries, and filtered offline shuffle; broader items below remain planned unless those documents record completion.
 - **P0 foundation:** Kotlin Compose native UI, SQLite persistence, Rust JNI, CI, documentation and QA.
 - **P1 implemented baseline (verification pending):** Android SEND and SEND_MULTIPLE accepting image/video content URIs and text HTTP(S) URLs; copy files to private storage while access exists; SHA-256 duplicate suppression for files and exact URL deduplication; source/kind heuristic; manual link import; searchable list; source, type (image/video/both/link/all), last 24h/7d/30d and favorite filters; newest/oldest sorting; local image/video display, open host app/browser for online references; nonrepeating random session based on selected filters; favorite and viewed state. File limit 512 MB. No online media download or metadata fetching yet.
 - **P2 resolution and reliability:** modular site adapters and universal fallback, user-controlled metadata enrichment, title/creator/duration/published date/thumbnail, canonical URL identity, carousel grouping, direct permitted media downloads, retries/resume, offline import queue, corrupted media and unavailable links, import progress & recovery, storage-full handling, explicit failure reasons. Never bypass access controls or promise platform-hosted playback; preserve references.
@@ -13,6 +14,6 @@ One private library for content shared from any Android source. Share → save �
 ## Acceptance
 - Save one local image and one local video from another app; source remains intact, content visible after process restart; duplicate import does not create a second item.
 - Share a public YouTube/Facebook/Instagram/TikTok link or unknown HTTP(S) link; an offline bookmark survives restart and opens source when available. Unknown kind remains LINK rather than guessing an image.
-- Filters combine and shuffle contains each matching item once per session. Empty results disable shuffle.
-- No mandatory network access, no broad storage permissions, no credential collection. All stored files are app-private; uninstall deletes them unless exported (export planned).
+- Filters combine and offline shuffle contains each matching offline item once per session. Empty results disable shuffle.
+- No mandatory network access, no broad storage permissions, no credential collection. All stored files are app-private; uninstall deletes them unless previously exported; individual copy export exists, full backup/restore remains planned.
 - CI must run tests/lint and upload an installable development APK for ARM64, ARMv7 and x86_64. Production signing is deferred.

@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Test APK only. The provider emits a synthesized 2-pixel image, never personal data. -->
+        <provider android:name="com.umv.app.TestFixtureProvider"
+            android:authorities="com.umv.app.qa.test.fixtures"
+            android:exported="true" />
+    </application>
+</manifest>

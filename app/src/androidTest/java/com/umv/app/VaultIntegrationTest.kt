@@ -1,0 +1,124 @@
+package com.umv.app
+
+import android.content.Context
+import android.content.ContextWrapper
+import android.database.DatabaseErrorHandler
+import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.security.MessageDigest
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** All fixtures live in a disposable directory; ordinary vault data is never cleared. */
+@RunWith(AndroidJUnit4::class)
+class VaultIntegrationTest {
+    private lateinit var root: File
+    private lateinit var context: Context
+    @Before fun setup() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        root = File.createTempFile("umv-test-", ".dir", target.cacheDir).apply { delete(); check(mkdir()) }
+        context = object : ContextWrapper(target) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir(): File = File(root, "files").apply { mkdirs() }
+            override fun getDatabasePath(name: String): File = File(root, "db").apply { mkdirs() }.resolve(name)
+            override fun openOrCreateDatabase(name: String, mode: Int, factory: SQLiteDatabase.CursorFactory?): SQLiteDatabase =
+                SQLiteDatabase.openOrCreateDatabase(getDatabasePath(name), factory)
+            override fun openOrCreateDatabase(name: String, mode: Int, factory: SQLiteDatabase.CursorFactory?,
+                errorHandler: DatabaseErrorHandler?): SQLiteDatabase =
+                SQLiteDatabase.openOrCreateDatabase(getDatabasePath(name).path, factory, errorHandler)
+        }
+    }
+    @After fun cleanup() { if (::root.isInitialized) root.deleteRecursively() }
+
+    @Test fun v1RowsAndFilesSurviveMigration() {
+        val bytes = byteArrayOf(1,2,3)
+        val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+        val file = File(context.filesDir, "media/$hash").also { it.parentFile?.mkdirs(); it.writeBytes(bytes) }
+        SQLiteDatabase.openOrCreateDatabase(context.getDatabasePath("vault.db"), null).use { db ->
+            db.execSQL("""CREATE TABLE media (
+                id INTEGER PRIMARY KEY, identity TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+                source TEXT NOT NULL, kind TEXT NOT NULL, url TEXT, file TEXT,
+                added INTEGER NOT NULL, favorite INTEGER NOT NULL DEFAULT 0, viewed INTEGER NOT NULL DEFAULT 0)""")
+            db.execSQL("CREATE INDEX media_added ON media(added)")
+            db.execSQL("INSERT INTO media VALUES(42,?,'Mine','Local','IMAGE',NULL,?,123,1,1)", arrayOf("file:$hash", file.absolutePath))
+            db.execSQL("INSERT INTO media VALUES(43,'url:https://example.com/watch','Reference','example.com','LINK','https://example.com/watch',NULL,124,0,0)")
+            db.version = 1
+        }
+        VaultStore(context).use { store ->
+            val row = requireNotNull(store.find(42))
+            assertEquals("Mine", row.title)
+            assertTrue(row.favorite); assertTrue(row.viewed)
+            assertArrayEquals(byteArrayOf(1,2,3), file.readBytes())
+            assertEquals(MediaAvailability.OFFLINE, row.availability)
+            assertEquals(MediaAvailability.BOOKMARK, requireNotNull(store.find(43)).availability)
+            assertEquals(ImportStatus.DUPLICATE, store.importUrl("https://example.com/watch").status)
+            assertEquals(2, store.all().size)
+        }
+        VaultStore(context).use { assertEquals(42L, requireNotNull(it.find(42)).id) }
+    }
+
+    @Test fun referencePersistsAndInvalidInputIsNeverReportedSaved() {
+        VaultStore(context).use { store ->
+            val receipt = store.importUrl("https://example.com/authorized-fixture.mp4")
+            assertEquals(ImportStatus.SAVED, receipt.status)
+            val row = requireNotNull(store.find(requireNotNull(receipt.itemId)))
+            assertEquals(MediaAvailability.BOOKMARK, row.availability)
+            assertNull(row.file)
+            assertEquals(ImportStatus.DUPLICATE, store.importUrl("https://example.com/authorized-fixture.mp4").status)
+            assertEquals(ImportStatus.FAILED, store.importFile(Uri.parse("file:///invalid"), "image/png").status)
+            assertEquals(1, store.all().size)
+        }
+        VaultStore(context).use { assertEquals(MediaAvailability.BOOKMARK, it.all().single().availability) }
+    }
+    @Test fun localCopyRemainsAfterSourceDisappearsAndCanBeRepaired() {
+        val fixture = Uri.parse("content://com.umv.app.qa.test.fixtures/image")
+        context.contentResolver.call(fixture, "enable", null, null)
+        val expected = requireNotNull(context.contentResolver.openInputStream(fixture)).use { it.readBytes() }
+        val itemId = VaultStore(context).use { store ->
+            val first = store.importFile(fixture, "image/png")
+            assertEquals(ImportStatus.SAVED, first.status)
+            val id = requireNotNull(first.itemId)
+            val second = store.importFile(fixture, "image/png")
+            assertEquals(ImportStatus.DUPLICATE, second.status)
+            assertEquals(id, second.itemId)
+            val row = requireNotNull(store.find(id))
+            assertEquals(MediaAvailability.OFFLINE, row.availability)
+            assertArrayEquals(expected, File(requireNotNull(row.file)).readBytes())
+            store.favorite(id, true)
+            id
+        }
+        // Test-only provider becomes unavailable: the persisted copy must still be readable.
+        context.contentResolver.call(fixture, "disable", null, null)
+        assertTrue(runCatching { context.contentResolver.openInputStream(fixture)?.use { it.readBytes() } }.isFailure)
+        try {
+            VaultStore(context).use { store ->
+                val row = requireNotNull(store.find(itemId))
+                assertTrue(row.favorite)
+                assertEquals(MediaAvailability.OFFLINE, row.availability)
+                val local = File(requireNotNull(row.file))
+                assertArrayEquals(expected, local.readBytes())
+                assertTrue(local.delete())
+                val missing = requireNotNull(store.find(itemId))
+                assertEquals(MediaAvailability.MISSING, missing.availability)
+                assertNull(missing.file)
+                assertEquals(1, store.storageHealth().missingRows)
+            }
+        } finally { context.contentResolver.call(fixture, "enable", null, null) }
+        VaultStore(context).use { store ->
+            val repaired = store.importFile(fixture, "image/png")
+            assertEquals(ImportStatus.REPAIRED, repaired.status)
+            assertEquals(itemId, repaired.itemId)
+            val row = requireNotNull(store.find(itemId))
+            assertTrue(row.favorite)
+            assertEquals(MediaAvailability.OFFLINE, row.availability)
+            assertArrayEquals(expected, File(requireNotNull(row.file)).readBytes())
+            assertEquals(0, store.storageHealth().abandonedParts)
+        }
+    }
+}

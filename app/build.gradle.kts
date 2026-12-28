@@ -6,13 +6,27 @@ plugins {
 android {
  namespace = "com.umv.app"
  compileSdk = 35
+ buildToolsVersion = "35.0.0"
  defaultConfig {
   applicationId = "com.umv.app"
   minSdk = 23
+  testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   targetSdk = 35
-  versionCode = 1
-  versionName = "0.1.0"
+  versionCode = 2
+  versionName = "0.2.0"
   ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+ }
+ buildTypes {
+  getByName("debug") {
+   // Debug certificates from clean CI runners may differ. Keep the QA build
+   // alongside the original install, rather than replacing/deleting its vault.
+   applicationIdSuffix = ".qa"
+   versionNameSuffix = "-qa"
+   resValue("string", "app_name", "UMV QA")
+  }
+  getByName("release") {
+   resValue("string", "app_name", "UMV")
+  }
  }
  buildFeatures { compose = true }
  compileOptions {
@@ -27,8 +41,12 @@ dependencies {
  implementation("androidx.compose.material3:material3")
  implementation("androidx.compose.foundation:foundation")
  implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+ implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
  implementation("io.coil-kt:coil-compose:2.7.0")
+ implementation("io.coil-kt:coil-video:2.7.0")
  implementation("androidx.media3:media3-exoplayer:1.5.1")
  implementation("androidx.media3:media3-ui:1.5.1")
  testImplementation("junit:junit:4.13.2")
+ androidTestImplementation("androidx.test:runner:1.6.2")
+ androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

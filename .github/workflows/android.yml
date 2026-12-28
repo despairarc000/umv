@@ -5,11 +5,17 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      run_emulator_tests:
+        description: Run instrumented Android tests on a disposable x86_64 emulator
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -29,11 +35,53 @@ jobs:
         with:
           packages: "platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018"
       - run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" bash scripts/build-native.sh
-      - run: gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+      - run: gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Verify QA APK package, signatures, ABIs and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/aapt" dump badging "$apk" > /tmp/umv-badging.txt
+          grep -q "package: name='com.umv.app.qa'" /tmp/umv-badging.txt
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            unzip -l "$apk" | grep "lib/$abi/libumv_core.so"
+          done
+          "$tools/aapt" dump permissions "$apk" > /tmp/umv-permissions.txt
+          if grep -Eq "android.permission.(INTERNET|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|MANAGE_EXTERNAL_STORAGE|READ_MEDIA_(IMAGES|VIDEO|AUDIO|VISUAL_USER_SELECTED))'" /tmp/umv-permissions.txt; then
+            echo "Unexpected network or broad storage permission in local-first QA build."
+            exit 1
+          fi
+          {
+            cat /tmp/umv-permissions.txt
+            printf "source_commit=%s\n" "$GITHUB_SHA"
+            printf "artifact_note=Separate QA app, not an upgrade to com.umv.app. Signing keys can differ across CI jobs.\n"
+            "$tools/zipalign" -c 4 "$apk"
+            "$tools/apksigner" verify --verbose --print-certs "$apk"
+            head -n 1 /tmp/umv-badging.txt
+            sha256sum "$apk"
+            wc -c "$apk"
+          } > app/build/outputs/apk/debug/receipt.txt
+      - name: Disposable emulator instrumentation (opt-in)
+        if: github.event_name == 'workflow_dispatch' && inputs.run_emulator_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -r /dev/kvm && test -w /dev/kvm
+          sdkmanager "emulator" "system-images;android-35;google_apis;x86_64"
+          echo no | avdmanager create avd -n umv-ci -k "system-images;android-35;google_apis;x86_64" --force
+          "$ANDROID_HOME/emulator/emulator" -avd umv-ci -no-window -noaudio -no-boot-anim -gpu swiftshader_indirect -no-snapshot >/tmp/umv-emulator.log 2>&1 &
+          trap 'adb emu kill || true' EXIT
+          adb wait-for-device
+          timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 5; done'
+          adb shell input keyevent 82
+          gradle --no-daemon :app:connectedDebugAndroidTest
       - uses: actions/upload-artifact@v4
         with:
           name: umv-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/debug/receipt.txt
           if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -45,7 +93,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: umv-debug-apk
-      - run: gh release create "$TAG" app-debug.apk --title "UMV $TAG (debug)" --notes "Debug-signed development APK; not a production release."
+      - run: |
+          zip -9 umv-qa.zip app-debug.apk receipt.txt
+          gh release create "$TAG" umv-qa.zip --title "UMV $TAG (QA)" --notes "Separate debug-signed QA app, not an upgrade to the original vault. Do not uninstall your original app."
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
