@@ -25,6 +25,7 @@ if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return 0; fi
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted && -n "${RUNNER_TEMP:-}" ]] ||
   { echo 'Device suite is restricted to the disposable GitHub-hosted runner.' >&2; exit 2; }
 : "${ANDROID_HOME:?Missing Android SDK}"
+python3 scripts/verify-fixture-apk.py app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$ANDROID_HOME/build-tools/35.0.0/dexdump"
 emu="$ANDROID_HOME/emulator/emulator"
 image='system-images;android-35;default;x86_64'
 export ANDROID_AVD_HOME="$RUNNER_TEMP/umv-device-avds"
@@ -60,5 +61,8 @@ adb -s "$serial" shell input keyevent 82
 for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
   adb -s "$serial" shell settings put global "$scale" 0
 done
-gradle --no-daemon -Pandroid.testInstrumentationRunnerArguments.umvDisposable=true :app:connectedDebugAndroidTest
+gradle_outcome=0
+gradle --no-daemon -Pandroid.testInstrumentationRunnerArguments.umvDisposable=true :app:connectedDebugAndroidTest || gradle_outcome=$?
+# Always expose which named gates actually ran, without turning a Gradle/provider failure green.
 python3 scripts/verify-device-results.py app/build/outputs/androidTest-results
+exit "$gradle_outcome"
