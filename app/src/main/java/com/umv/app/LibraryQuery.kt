@@ -35,6 +35,11 @@ data class LibraryCursor(val added: Long, val id: Long)
 
 data class LibrarySelection(val clause: String?, val args: List<String>)
 
+/** Narrow read for a viewer/shuffle queue; never use a non-null path as proof of offline availability. */
+internal data class IdReadPlan(val selection: LibrarySelection, val checkFiles: Boolean) {
+    val columns: Array<String> get() = if (checkFiles) arrayOf("id", "file", "byte_size") else arrayOf("id")
+}
+
 /**
  * Stable keyset paging over (added, id). A cursor belongs to the filter and sort
  * that produced it. Reset to null on a filter change or a complete refresh.
@@ -94,6 +99,22 @@ data class LibraryQuery(
             )
         }
         return LibrarySelection(clauses.takeIf { it.isNotEmpty() }?.joinToString(" AND "), args)
+    }
+
+    internal fun idReadPlan(): IdReadPlan {
+        val base = selection()
+        val bookmark = filter.acceptsAvailability(MediaAvailability.BOOKMARK)
+        val offline = filter.acceptsAvailability(MediaAvailability.OFFLINE)
+        val missing = filter.acceptsAvailability(MediaAvailability.MISSING)
+        // NULL identifies a bookmark exactly. A recorded path can be offline OR missing.
+        val predicate = when {
+            !offline && !missing -> if (bookmark) "file IS NULL" else "0"
+            !bookmark -> "file IS NOT NULL"
+            else -> null
+        }
+        val clause = if (predicate == null) base.clause
+            else listOfNotNull(base.clause, predicate).joinToString(" AND ")
+        return IdReadPlan(LibrarySelection(clause, base.args), checkFiles = offline != missing)
     }
 
     private fun escapeLike(text: String): String = buildString(text.length) {

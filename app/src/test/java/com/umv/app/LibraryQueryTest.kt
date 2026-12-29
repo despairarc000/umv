@@ -71,6 +71,28 @@ class LibraryQueryTest {
         assertFalse(missing.copy(offline=true).acceptsAvailability(MediaAvailability.MISSING))
     }
 
+    @Test fun idReadPlanReadsOnlyTheColumnsNeededForEveryAvailabilityCombination() {
+        val states = MediaAvailability.entries
+        for (mask in 0 until (1 shl states.size)) for (legacy in listOf(null, false, true)) {
+            val allowed = states.filterIndexed { index, _ -> (mask and (1 shl index)) != 0 }.toSet()
+            val filter = LibraryFilter(availability = allowed, offline = legacy, source = "Bound source")
+            val plan = LibraryQuery(filter).idReadPlan()
+            val accepted = states.filter { filter.acceptsAvailability(it) }
+            val wantCheck = (MediaAvailability.OFFLINE in accepted) != (MediaAvailability.MISSING in accepted)
+            assertEquals(wantCheck, plan.checkFiles)
+            assertEquals(if (wantCheck) listOf("id","file","byte_size") else listOf("id"), plan.columns.toList())
+            val tail = when {
+                accepted.isEmpty() -> " AND 0"
+                accepted == listOf(MediaAvailability.BOOKMARK) -> " AND file IS NULL"
+                MediaAvailability.BOOKMARK !in accepted -> " AND file IS NOT NULL"
+                else -> ""
+            }
+            assertEquals("source = ?" + tail, plan.selection.clause)
+            assertEquals(listOf("Bound source"), plan.selection.args)
+        }
+        assertNull(LibraryQuery().idReadPlan().selection.clause)
+    }
+
     @Test fun precomputedShuffleMatchesOriginalSignedOrderingAndCallsMixerOnce() {
         val ids = LongArray(10000) { it.toLong() + 1 }
         val seed = -83L

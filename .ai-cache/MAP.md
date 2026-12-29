@@ -8,3 +8,5 @@ Repository: despairarc000/umv. Start with README, docs/ARCHITECTURE.md, docs/QA.
 - app/src/test and app/src/androidTest — actual unit tests and Android test fixtures.
 - native/src/lib.rs, scripts/build-native.sh, .github/workflows/android.yml — JNI build and CI/QA archive.
 Evidence and status: docs/QA.md. No unverified device result is promoted to working functionality.
+
+0.3: see `docs/FOLLOWING.md` for social privacy/product limits and `docs/UPDATES.md` for channel identities, non-destructive upgrades and distribution. Feed database/job are in `tracking/`, not VaultStore. The release verifier and regression tests live under `scripts/`, and `viewer/` handles opt-in external preview metadata.

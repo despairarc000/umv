@@ -2,7 +2,7 @@
   "repository": "despairarc000/umv",
   "verifiedSourceCommit": "84277acb5d7b7762f489982681c13627d67373d4",
   "verifiedCiRun": 52235430920,
-  "status": "0.2 QA source passed local Gradle/test/lint and hosted native Android APK verification. Runtime Android/emulator/physical tests still pending.",
-  "currentBase": "0009ee907c0ccb9e00df1adeb70638a62c4b8628",
+  "status": "0.3 baseline 9380182: see docs/QA.md and .ai-cache/diary/0003.md for this source and remaining gates. The verifiedSourceCommit, verifiedCiRun and verifiedArtifact fields retain the last separately recorded full-native 0.2 build until a newer receipt is recorded.",
+  "currentBase": "9380182b356681ab4b4ceab8a73aca968961176d",
   "verifiedArtifact": 18026465765
 }

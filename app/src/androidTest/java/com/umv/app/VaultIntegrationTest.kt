@@ -76,6 +76,38 @@ class VaultIntegrationTest {
         }
         VaultStore(context).use { assertEquals(MediaAvailability.BOOKMARK, it.all().single().availability) }
     }
+    @Test fun idProjectionRetainsRealAvailabilityAndStableSortAcrossFilters() {
+        VaultStore(context).use { store ->
+            val db = store.writableDatabase
+            val directory = File(context.filesDir, "media").apply { mkdirs() }
+            val present = File(directory, "a".repeat(64)).also { it.writeBytes(byteArrayOf(1, 2, 3)) }
+            val absent = File(directory, "b".repeat(64))
+            // Controlled states: bookmark, present (known and legacy size), wrong-sized, absent.
+            val paths = listOf(null, present.path, present.path, present.path, absent.path)
+            val sizes = listOf(null, 3L, null, 4L, 3L)
+            val states = listOf(MediaAvailability.BOOKMARK, MediaAvailability.OFFLINE,
+                MediaAvailability.OFFLINE, MediaAvailability.MISSING, MediaAvailability.MISSING)
+            for (i in 0 until 15) {
+                val index = i % states.size
+                db.execSQL(
+                    "INSERT INTO media(id,identity,title,source,kind,file,byte_size,added) VALUES(?,?,?,?,?,?,?,?)",
+                    arrayOf(i.toLong() + 1, "fixture:$i", "Fixture $i", if (i % 2 == 0) "A" else "B",
+                        "IMAGE", paths[index], sizes[index], (i / 3).toLong()))
+            }
+            val vals = MediaAvailability.entries
+            for (sort in LibrarySort.entries) for (mask in 0 until (1 shl vals.size)) {
+                for (legacy in listOf(null, false, true)) {
+                    val allowed = vals.filterIndexed { idx, _ -> (mask and (1 shl idx)) != 0 }.toSet()
+                    val filter = LibraryFilter(source = "A", sort = sort, availability = allowed, offline = legacy)
+                    val ascending = (0 until 15).filter { it % 2 == 0 && filter.acceptsAvailability(states[it % 5]) }
+                        .map { it.toLong() + 1 }
+                    val expected = if (sort == LibrarySort.NEWEST) ascending.reversed() else ascending
+                    assertArrayEquals(expected.toLongArray(), store.matchingIds(filter))
+                }
+            }
+        }
+    }
+
     @Test fun localCopyRemainsAfterSourceDisappearsAndCanBeRepaired() {
         val fixture = Uri.parse("content://com.umv.app.qa.test.fixtures/image")
         context.contentResolver.call(fixture, "enable", null, null)

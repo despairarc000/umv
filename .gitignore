@@ -8,3 +8,11 @@ app/src/main/jniLibs/
 *.jks
 
 .kotlin/
+
+# Release keys are provided privately at signing time, never source files.
+*.keystore
+*.p12
+*.pfx
+keystore.properties
+
+__pycache__/

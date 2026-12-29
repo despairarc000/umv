@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      publish_stable:
+        description: Sign and publish the reviewed vX.Y.Z tag to the permanent stable channel
+        type: boolean
+        default: false
       run_emulator_tests:
         description: Run instrumented Android tests on a disposable x86_64 emulator
         type: boolean
@@ -17,7 +21,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: Validate opted-in stable release reference
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_stable
+        env:
+          TAG_REF: ${{ github.ref }}
+        run: '[[ "$TAG_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Select the reviewed vX.Y.Z tag, not a branch."; exit 1; }'
       - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s scripts/tests -p 'test_*.py'
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -42,26 +52,8 @@ jobs:
           set -euo pipefail
           apk=app/build/outputs/apk/debug/app-debug.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
-          "$tools/aapt" dump badging "$apk" > /tmp/umv-badging.txt
-          grep -q "package: name='com.umv.app.qa'" /tmp/umv-badging.txt
-          for abi in arm64-v8a armeabi-v7a x86_64; do
-            unzip -l "$apk" | grep "lib/$abi/libumv_core.so"
-          done
-          "$tools/aapt" dump permissions "$apk" > /tmp/umv-permissions.txt
-          if grep -Eq "android.permission.(INTERNET|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|MANAGE_EXTERNAL_STORAGE|READ_MEDIA_(IMAGES|VIDEO|AUDIO|VISUAL_USER_SELECTED))'" /tmp/umv-permissions.txt; then
-            echo "Unexpected network or broad storage permission in local-first QA build."
-            exit 1
-          fi
-          {
-            cat /tmp/umv-permissions.txt
-            printf "source_commit=%s\n" "$GITHUB_SHA"
-            printf "artifact_note=Separate QA app, not an upgrade to com.umv.app. Signing keys can differ across CI jobs.\n"
-            "$tools/zipalign" -c 4 "$apk"
-            "$tools/apksigner" verify --verbose --print-certs "$apk"
-            head -n 1 /tmp/umv-badging.txt
-            sha256sum "$apk"
-            wc -c "$apk"
-          } > app/build/outputs/apk/debug/receipt.txt
+          python3 scripts/verify-apk.py --apk "$apk" --build-tools "$tools" \
+            --channel qa --commit "$GITHUB_SHA" --output app/build/outputs/apk/debug/receipt.txt
       - name: Disposable emulator instrumentation (opt-in)
         if: github.event_name == 'workflow_dispatch' && inputs.run_emulator_tests
         shell: bash
@@ -83,20 +75,99 @@ jobs:
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/debug/receipt.txt
           if-no-files-found: error
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
+      - name: Assemble unsigned stable candidate (explicit release only)
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_stable
+        run: |
+          gradle --no-daemon :app:assembleStable :app:testStableUnitTest :app:lintStable
+          apk=app/build/outputs/apk/stable/app-stable-unsigned.apk
+          test -s "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c 4 "$apk"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_stable
+        with:
+          name: umv-stable-unsigned-internal
+          path: app/build/outputs/apk/stable/app-stable-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+  stable-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_stable && startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Configure required reviewers/tag restrictions here before the first release.
+    environment: umv-signing
+    concurrency:
+      group: umv-stable-publisher
+      cancel-in-progress: false
     permissions:
       contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "build-tools;35.0.0"
       - uses: actions/download-artifact@v4
         with:
-          name: umv-debug-apk
-      - run: |
-          zip -9 umv-qa.zip app-debug.apk receipt.txt
-          gh release create "$TAG" umv-qa.zip --title "UMV $TAG (QA)" --notes "Separate debug-signed QA app, not an upgrade to the original vault. Do not uninstall your original app."
+          name: umv-stable-unsigned-internal
+          path: incoming
+      - name: Read existing stable release history
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p prior dist
+          # Published stable archives must include their companion receipt; fail closed on read errors.
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(any(.assets[]?; .name == "umv-stable.zip")) | .tag_name' > "$RUNNER_TEMP/prior-tags"
+          i=0
+          while IFS= read -r previous; do
+            test -n "$previous" || continue
+            [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            gh release download "$previous" --repo "$GH_REPO" --pattern umv-update.json --output "prior/$i.json"
+            i=$((i+1))
+          done < "$RUNNER_TEMP/prior-tags"
+      - name: Sign with the owner-retained key
+        shell: bash
+        env:
+          UMV_KEYSTORE_B64: ${{ secrets.UMV_KEYSTORE_B64 }}
+          UMV_STORE_PASSWORD: ${{ secrets.UMV_STORE_PASSWORD }}
+          UMV_KEY_PASSWORD: ${{ secrets.UMV_KEY_PASSWORD }}
+          UMV_KEY_ALIAS: ${{ secrets.UMV_KEY_ALIAS }}
+          UMV_SIGNER_SHA256: ${{ vars.UMV_SIGNER_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${UMV_KEYSTORE_B64:?Configure protected signing environment first}"
+          : "${UMV_STORE_PASSWORD:?Missing store password}" "${UMV_KEY_PASSWORD:?Missing key password}" "${UMV_KEY_ALIAS:?Missing key alias}"
+          [[ "$UMV_SIGNER_SHA256" =~ ^[a-fA-F0-9]{64}$ ]] || { echo "Set the reviewed public certificate fingerprint."; exit 1; }
+          umask 077
+          key="$(mktemp "$RUNNER_TEMP/umv-sign.XXXXXXXX")"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$UMV_KEYSTORE_B64" | base64 --decode > "$key"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$key" --ks-key-alias "$UMV_KEY_ALIAS" \
+            --ks-pass env:UMV_STORE_PASSWORD --key-pass env:UMV_KEY_PASSWORD \
+            --out dist/umv-stable.apk incoming/app-stable-unsigned.apk
+      - name: Verify permanent signer, app ID, increasing version and closed permissions
+        env:
+          UMV_SIGNER_SHA256: ${{ vars.UMV_SIGNER_SHA256 }}
+        run: |
+          python3 scripts/verify-apk.py --apk dist/umv-stable.apk --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --commit "$GITHUB_SHA" --channel stable --tag "$TAG" --certificate "$UMV_SIGNER_SHA256" \
+            --previous-receipts prior --output dist/umv-update.json
+      - name: Publish verified user-installable ZIP (never a QA/debug replacement)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd dist
+          zip -9 umv-stable.zip umv-stable.apk umv-update.json
+          gh release create "$TAG" umv-stable.zip umv-update.json --repo "$GH_REPO" --verify-tag \
+            --title "UMV $TAG (stable)" --notes "Owner-signed stable channel (com.umv.app.stable). First install is separate from original/QA vaults. Future compatible versions install in place; never uninstall a vault to resolve a signer conflict."

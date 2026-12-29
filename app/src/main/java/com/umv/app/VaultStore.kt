@@ -125,15 +125,25 @@ class VaultStore(context: Context) : SQLiteOpenHelper(context, "vault.db", null,
     }
 
     fun matchingIds(filter: LibraryFilter): LongArray {
-        val selection = LibraryQuery(filter = filter).selection()
+        val query = LibraryQuery(filter = filter)
+        val plan = query.idReadPlan()
         return readableDatabase.query(
-            "media", columns, selection.clause, selection.args.toTypedArray(), null, null,
-            LibraryQuery(filter = filter).orderBy
+            "media", plan.columns, plan.selection.clause, plan.selection.args.toTypedArray(), null, null,
+            query.orderBy
         ).use { c ->
-            buildList {
+            buildList<Long> {
                 while (c.moveToNext()) {
-                    val row = c.row()
-                    if (!filter.needsAvailabilityCheck || filter.acceptsAvailability(row.item().availability)) add(row.id)
+                    if (plan.checkFiles) {
+                        val path = c.getString(1)
+                        val bytes = if (c.isNull(2)) null else c.getLong(2)
+                        val state = when {
+                            path == null -> MediaAvailability.BOOKMARK
+                            blobs.available(path, bytes) != null -> MediaAvailability.OFFLINE
+                            else -> MediaAvailability.MISSING
+                        }
+                        if (!filter.acceptsAvailability(state)) continue
+                    }
+                    add(c.getLong(0))
                 }
             }.toLongArray()
         }

@@ -19,12 +19,33 @@ import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.ViewModelProvider
 import com.umv.app.imports.ImportRequest
 import com.umv.app.ui.*
+import com.umv.app.tracking.FollowingScreen
+import com.umv.app.tracking.TrackingJobs
+import com.umv.app.viewer.PublicInstagramViewer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private lateinit var vault: VaultViewModel
 
+    private var openFollowing by mutableStateOf(false)
+
+    private fun consumeDestination(request: Intent?) {
+        if (request?.getBooleanExtra(TrackingJobs.OPEN_FOLLOWING, false) == true) {
+            request.removeExtra(TrackingJobs.OPEN_FOLLOWING)
+            openFollowing = true
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeDestination(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        consumeDestination(intent)
         enableEdgeToEdge()
         vault = ViewModelProvider(this)[VaultViewModel::class.java]
         setContent {
@@ -45,6 +66,33 @@ class MainActivity : ComponentActivity() {
     private fun VaultApp() {
         val state = rememberLazyGridState()
         var dialog by rememberSaveable { mutableStateOf("") }
+        var destination by rememberSaveable { mutableStateOf("library") }
+        var previewInput by rememberSaveable { mutableStateOf("") }
+        var previewOrigin by rememberSaveable { mutableStateOf("library") }
+        fun openFromFollowing(url: String) {
+            when (val target = SocialDestination.fromFollowing(url)) {
+                null -> vault.showNotice("This isn’t a supported HTTPS address.")
+                is SocialDestination.Instagram -> {
+                    previewInput = target.url
+                    previewOrigin = "following"
+                    destination = "instagram"
+                }
+                is SocialDestination.External -> runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target.url)).addCategory(Intent.CATEGORY_BROWSABLE))
+                }.onFailure { vault.showNotice("No app could open this address.") }
+            }
+        }
+        LaunchedEffect(Unit) {
+            withContext(Dispatchers.IO) { runCatching { TrackingJobs.reconcile(applicationContext) } }
+        }
+        LaunchedEffect(openFollowing) {
+            if (openFollowing) {
+                dialog = ""
+                if (vault.session != null) vault.closeViewer()
+                destination = "following"
+                openFollowing = false
+            }
+        }
         var grid by rememberSaveable { mutableStateOf(true) }
         var attachId by rememberSaveable { mutableStateOf<Long?>(null) }
         var exportId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -80,19 +128,30 @@ class MainActivity : ComponentActivity() {
             messages.showSnackbar(message)
             if (vault.notice == message) vault.clearNotice()
         }
-        BackHandler(vault.session != null) { vault.closeViewer() }
+        BackHandler(destination == "library" && vault.session != null) { vault.closeViewer() }
 
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             snackbarHost = { SnackbarHost(messages) }
         ) { inset ->
             Box(Modifier.fillMaxSize().padding(inset).imePadding()) {
-                if (vault.session == null) {
+                if (destination == "following") {
+                    FollowingScreen(onOpenProfile = ::openFromFollowing, onOpenPost = ::openFromFollowing,
+                        onBack = { destination = "library" },
+                        onSaveBookmark = { url -> vault.import(listOf(ImportRequest.Link(url))) })
+                } else if (destination == "instagram") {
+                    PublicInstagramViewer(input = previewInput, onBack = { destination = previewOrigin })
+                } else if (destination == "updates") {
+                    UpdatesScreen(onBack = { destination = "library" })
+                } else if (vault.session == null) {
                     LibraryScreen(
                         model = vault, state = state, grid = grid,
                         onToggleLayout = { grid = !grid },
                         onAdd = { dialog = "add" },
-                        onFilters = { dialog = "filters" }
+                        onFilters = { dialog = "filters" },
+                        onFollowing = { destination = "following" },
+                        onInstagram = { previewInput = ""; previewOrigin = "library"; destination = "instagram" },
+                        onUpdates = { destination = "updates" }
                     )
                 } else {
                     ViewerScreen(

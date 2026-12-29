@@ -12,8 +12,8 @@ android {
   minSdk = 23
   testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   targetSdk = 35
-  versionCode = 2
-  versionName = "0.2.0"
+  versionCode = 3
+  versionName = "0.3.0"
   ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64") }
  }
  buildTypes {
@@ -26,6 +26,15 @@ android {
   }
   getByName("release") {
    resValue("string", "app_name", "UMV")
+  }
+  // Distribution starts a separate lineage: existing original and QA vaults remain intact.
+  // The protected release workflow signs the unsigned APK after the build.
+  create("stable") {
+   initWith(getByName("release"))
+   matchingFallbacks += listOf("release")
+   applicationIdSuffix = ".stable"
+   resValue("string", "app_name", "UMV")
+   signingConfig = null
   }
  }
  buildFeatures { compose = true }
@@ -42,6 +51,7 @@ dependencies {
  implementation("androidx.compose.foundation:foundation")
  implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
  implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
+ implementation("com.squareup.okhttp3:okhttp:4.12.0")
  implementation("io.coil-kt:coil-compose:2.7.0")
  implementation("io.coil-kt:coil-video:2.7.0")
  implementation("androidx.media3:media3-exoplayer:1.5.1")

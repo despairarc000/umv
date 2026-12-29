@@ -74,8 +74,10 @@ internal fun FavoriteControl(item: MediaItem, pending: Boolean, onClick: () -> U
 @Composable
 internal fun LibraryScreen(
     model: VaultViewModel, state: LazyGridState, grid: Boolean,
-    onToggleLayout: () -> Unit, onAdd: () -> Unit, onFilters: () -> Unit
+    onToggleLayout: () -> Unit, onAdd: () -> Unit, onFilters: () -> Unit,
+    onFollowing: () -> Unit, onInstagram: () -> Unit, onUpdates: () -> Unit
 ) {
+    var menu by remember { mutableStateOf(false) }
     val cards = grid && LocalDensity.current.fontScale < 1.35f
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -87,6 +89,14 @@ internal fun LibraryScreen(
                     onClick = onAdd,
                     modifier = Modifier.testTag("umv_add")
                 ) { Text("＋ Add") }
+                Box {
+                    TextButton(onClick = { menu = true }, modifier = Modifier.testTag("umv_vault_menu")) { Text("More") }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Following") }, onClick = { menu = false; onFollowing() })
+                        DropdownMenuItem(text = { Text("Instagram preview") }, onClick = { menu = false; onInstagram() })
+                        DropdownMenuItem(text = { Text("Updates") }, onClick = { menu = false; onUpdates() })
+                    }
+                }
             }
         )
         LazyVerticalGrid(
