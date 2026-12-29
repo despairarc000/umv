@@ -61,6 +61,20 @@ class PortableCatalogTest {
             assertFalse(text.contains("file:///"));assertFalse(text.contains("feed-"+"1".repeat(64)))
         } finally { out.delete() }
     }
+    @Test fun publisherKeyAndFeedMustAgreeAndFormatOneRemainsReadable() {
+        val feed="https://feeds.example.org/current"
+        val p=com.umv.app.tracking.PublisherSources.profile(feed)!!
+        runCatalog(mapOf("following.handle" to p.key)) { f->
+            assertEquals(156,Catalog.visit(f){_,_->})
+            val out=File.createTempFile("umv-publisher-index-",".txt")
+            try { Catalog.writeReadable(f,out,"b".repeat(32)){ "Media/file.png" }
+                assertTrue(out.readText().contains("[Following] feeds.example.org"));assertFalse(out.readText().contains(p.key))
+            } finally { out.delete() }
+        }
+        runCatalog(mapOf("following.handle" to p.key,"following.feed" to "https://other.example/feed")) { f->
+            assertTrue(runCatching{Catalog.visit(f){_,_->}}.isFailure)
+        }
+    }
     @Test fun truncatedAndReorderedSchemaRejected()=runCatalog { f->
         val original=f.readText();f.writeText(original.substringBeforeLast("[\"end\""));assertTrue(runCatching{Catalog.visit(f){_,_->}}.isFailure)
         f.writeText(original.replaceFirst("\"identity\",\"title\"","\"title\",\"identity\""));assertTrue(runCatching{Catalog.visit(f){_,_->}}.isFailure)

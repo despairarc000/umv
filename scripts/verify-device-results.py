@@ -8,7 +8,14 @@ for path in Path(argv[1]).rglob("*.xml"):
     for node in ET.parse(path).getroot().iter("testcase"):
         cases[(node.get("classname", ""), node.get("name", ""))] = node
 gates = {
+    "publisherCatalogRoundTripsAndDoesNotReenableJobs",
+    "oneInputOpensAccountAndRecreationKeepsItWithoutASecondEditor",
+    "aRequestedCardSurvivesRecompositionAndRotationWithoutAnotherRequest",
+    "oneFindReturnsTheBaselineAndAllCachedPagesWithoutDoubleFetchOrBackfill",
+    "socialProfilesUseNoFeedTransportAndFailureIsNotAPhantomEmptyAccount",
+    "cancelledResultCannotCreateAccountOrApplyToNewFeed",
     "twoDatabasesIncludingPriorSourceReadBackIntoAnEmptyCache",
+    "duplicateHistoricalIdRollsBackBothDatabases",
     "realTreeGrantExternalBytesRevokeAndRegrant",
     "notificationOpensFollowingAndRecreationKeepsTheDestination",
     "threeDestinationsHaveNonoverlapping48dpTargetsAt320dpAndDoubleTextSize",
@@ -21,4 +28,4 @@ for name in sorted(gates):
     print(f"Device gate {name}: {verdict}", flush=True)
 if gates-ok:
     raise SystemExit("Missing required device gates: "+", ".join(sorted(gates-ok)))
-print(f"Disposable emulator: {len(ok)}/{len(cases)} cases passed; real folder grant, write, revoke, regrant, two-DB restore and navigation gates executed.")
+print(f"Disposable emulator: {len(ok)}/{len(cases)} cases passed; real folder grant, write, revoke, regrant, two-DB restore rollback, navigation, single-input dashboard, preview retention, source discovery and paging gates executed.")

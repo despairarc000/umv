@@ -29,6 +29,7 @@ import com.umv.app.ui.*
 import com.umv.app.tracking.FollowingScreen
 import com.umv.app.tracking.TrackingJobs
 import com.umv.app.tracking.TrackingStore
+import com.umv.app.viewer.PreviewModel
 import com.umv.app.viewer.PublicInstagramViewer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -81,20 +82,16 @@ class MainActivity : ComponentActivity() {
         val navigationState = rememberSaveableStateHolder()
         var followingDetail by rememberSaveable { mutableStateOf(false) }
         var storageOrigin by rememberSaveable { mutableStateOf("library") }
-        var previewInput by rememberSaveable { mutableStateOf("") }
-        var previewOrigin by rememberSaveable { mutableStateOf("library") }
+        val inlinePreview=remember { ViewModelProvider(this@MainActivity)["followingPreview",PreviewModel::class.java] }
+        val singlePreview=remember { ViewModelProvider(this@MainActivity)["libraryPreview",PreviewModel::class.java] }
         fun openFromFollowing(url: String) {
-            when (val target = SocialDestination.fromFollowing(url)) {
-                null -> vault.showNotice("This isn’t a supported HTTPS address.")
-                is SocialDestination.Instagram -> {
-                    previewInput = target.url
-                    previewOrigin = "following"
-                    destination = "instagram"
-                }
-                is SocialDestination.External -> runCatching {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target.url)).addCategory(Intent.CATEGORY_BROWSABLE))
-                }.onFailure { vault.showNotice("No app could open this address.") }
+            val safe=when(val target=SocialDestination.fromFollowing(url)) {
+                null -> { vault.showNotice("This isn’t a supported HTTPS address.");return }
+                is SocialDestination.Instagram -> target.url
+                is SocialDestination.External -> target.url
             }
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safe)).addCategory(Intent.CATEGORY_BROWSABLE)) }
+                .onFailure { vault.showNotice("No app could open this address.") }
         }
         LaunchedEffect(Unit) {
             withContext(Dispatchers.IO) { runCatching { TrackingJobs.reconcile(applicationContext) } }
@@ -165,7 +162,14 @@ class MainActivity : ComponentActivity() {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val rail = topLevel && maxWidth >= 680.dp && LocalDensity.current.fontScale < 1.5f && maxHeight >= 260.dp
             val navigate: (String) -> Unit = { route ->
-                if (route != destination) { if (route == "storage") storageOrigin = destination; dialog = ""; destination = route }
+                if (route != destination) {
+                    if (destination=="following") {
+                        ViewModelProvider(this@MainActivity)[com.umv.app.tracking.FollowingModel::class.java].cancelFind()
+                        inlinePreview.clear()
+                    }
+                    if (route == "storage") storageOrigin = destination
+                    dialog = ""; destination = route
+                }
             }
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
@@ -177,14 +181,14 @@ class MainActivity : ComponentActivity() {
                     Box(Modifier.weight(1f).fillMaxHeight()) {
                         navigationState.SaveableStateProvider(destination) {
                             if (destination == "following") {
-                                FollowingScreen(onOpenProfile = ::openFromFollowing, onOpenPost = ::openFromFollowing,
+                                FollowingScreen(preview = inlinePreview, onOpenProfile = ::openFromFollowing, onOpenPost = ::openFromFollowing,
                                     onBack = { destination = "library" }, onDetailChanged = { followingDetail = it },
                                     onOpenStorage = { storageOrigin = "following"; destination = "storage" },
                                     onSaveBookmark = { url -> vault.import(listOf(ImportRequest.Link(url))) })
                             } else if (destination == "storage") {
                                 StorageScreen { vault.refresh() }
                             } else if (destination == "instagram") {
-                                PublicInstagramViewer(input = previewInput, onBack = { destination = previewOrigin })
+                                PublicInstagramViewer(input = "", preview = singlePreview, onBack = { singlePreview.clear(); destination = "library" })
                             } else if (destination == "updates") {
                                 UpdatesScreen(onBack = { destination = "library" })
                             } else if (vault.session == null) {
@@ -193,7 +197,7 @@ class MainActivity : ComponentActivity() {
                                     onToggleLayout = { grid = !grid },
                                     onAdd = { dialog = "add" },
                                     onFilters = { dialog = "filters" },
-                                    onInstagram = { previewInput = ""; previewOrigin = "library"; destination = "instagram" },
+                                    onInstagram = { singlePreview.clear(); destination = "instagram" },
                                     onUpdates = { destination = "updates" }
                                 )
                             } else {

@@ -14,6 +14,10 @@ The 0.2 slice prioritizes keeping actual authorized photos/videos offline rather
 
 Source implements local Facebook/Instagram profile lists, independent public publisher feeds (silent baseline, unread state, optional approximate-hourly checks and notifications), user-initiated Meta text previews and external profile opening. It also adds a channel-specific Updates screen, stable release verification, an adaptive/themed icon and a narrower database projection for offline shuffle. See [Following](FOLLOWING.md), [updates](UPDATES.md) and [QA](QA.md). There is no private-timeline polling or anonymous social media downloader.
 
+## 0.5: account-first Following
+
+One action now requests the eligible Instagram preview, opens a saved Facebook pointer, or discovers a publisher’s actual feed. Social display and feed subscriptions are deliberately different sources. See [the support matrix and developer research](FOLLOWING.md). The portable catalog, rebuildable local cache and readable index support standalone publishers. Ship and test the current sources before adding provider integrations. The candidate for a real Instagram media grid is the official, permissioned professional-account API, not an unsupported fallback for arbitrary private/social profiles.
+
 ## Next gated batches
 
 1. **Validate user workflow**: finish CI and exact APK evidence, then device matrix (share permissions/rotation, low-storage, mixed batch, media viewing, accessibility). Fix observed issues before broader feature work.

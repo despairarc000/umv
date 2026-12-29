@@ -10,6 +10,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -26,6 +28,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.style.TextOverflow
+import com.umv.app.viewer.InstagramDisplayCard
+import com.umv.app.viewer.InstagramTarget
+import com.umv.app.viewer.PreviewModel
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import com.umv.app.ui.*
@@ -52,8 +60,8 @@ private fun Actions(content: @Composable () -> Unit) {
 
 /** Local read first; visiting Following does not request a provider or mark entries read. */
 @Composable
-fun FollowingScreen(
-    onOpenProfile: (String)->Unit, onOpenPost: (String)->Unit, onBack: ()->Unit,
+internal fun FollowingScreen(
+    preview:PreviewModel, onOpenProfile: (String)->Unit, onOpenPost: (String)->Unit, onBack: ()->Unit,
     onSaveBookmark: ((String)->Unit)? = null, onDetailChanged: (Boolean)->Unit = {}, onOpenStorage: (()->Unit)? = null
 ) {
     val context=LocalContext.current
@@ -63,15 +71,24 @@ fun FollowingScreen(
     val account=vm.accounts.firstOrNull { it.id==vm.selected }
     var page by rememberSaveable { mutableStateOf("") }
     var dialog by rememberSaveable { mutableStateOf("") }
-    var handle by rememberSaveable { mutableStateOf("") }
-    var addFeed by rememberSaveable { mutableStateOf("") }
+    var input by rememberSaveable { mutableStateOf("") }
+    val focus=LocalFocusManager.current
+    val lookup=remember(input) { FollowingLookup.parse(input) }
+    fun find() {
+        val source=lookup ?: return
+        if(vm.busy) return
+        focus.clearFocus()
+        // The preview is requested here, never on typing, tab entry, rotation or background refresh.
+        if(source is FollowingLookup.Instagram) preview.load(source.target) else preview.clear()
+        vm.add(source.input)
+    }
     val accountsList=rememberLazyListState()
     val detailsList=key(vm.selected) { rememberLazyListState() }
     LaunchedEffect(vm.selected, page) { onDetailChanged(vm.selected!=null || page.isNotEmpty()) }
     fun back() {
         if (page.isNotEmpty()) page=""
-        else if (vm.selected!=null) vm.select(null)
-        else onBack()
+        else if (vm.selected!=null) { preview.clear(); vm.select(null); input="" }
+        else { vm.cancelFind(); preview.clear(); onBack() }
     }
     BackHandler(dialog.isEmpty()) { back() }
 
@@ -87,11 +104,37 @@ fun FollowingScreen(
         contentPadding=PaddingValues(start=16.dp,end=16.dp,top=16.dp,bottom=24.dp)
     ) {
         if (account==null) {
-            item(key="heading") { VaultHeading("PUBLISHER FEEDS","Following","Keep up with the accounts you choose. New entries appear here, not automatically in your library.") }
-            item(key="add") { Actions {
-                Button(onClick={handle="";addFeed="";dialog="add"}, enabled=!vm.busy,
-                    modifier=Modifier.heightIn(min=48.dp).testTag("umv_follow_account")) { Text("Follow account") }
-            } }
+            item(key="heading") { VaultHeading("SOURCES","Following","Find an account or a publisher, then see what’s available.") }
+            item(key="find") {
+                Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(value=input,onValueChange={input=it.take(2048)},enabled=!vm.busy,label={Text("Account or publisher link")},
+                        placeholder={Text("@handle, fb:name or https://…")},singleLine=true,
+                        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri,imeAction=ImeAction.Search),
+                        keyboardActions=KeyboardActions(onSearch={find()}),
+                        modifier=Modifier.fillMaxWidth().testTag("umv_profile_input"))
+                    Text(when(val candidate=lookup) {
+                        is FollowingLookup.Instagram -> "Find saves this account and requests Meta’s text preview. Meta receives the profile link and your network address."
+                        is FollowingLookup.Facebook -> "Find saves this profile. Viewing Facebook posts uses Facebook’s own app or website."
+                        is FollowingLookup.Publisher -> "Find checks ${candidate.host} for a published feed. The publisher receives your network address."
+                        null -> if(input.isBlank()) "Use @name for Instagram, fb:name for Facebook, or paste a profile or publisher link."
+                            else "Enter a profile or public HTTPS publisher link, not a post, private link, or password."
+                    },style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    if(lookup is FollowingLookup.Facebook || lookup is FollowingLookup.Instagram) {
+                        val known=vm.accounts.firstOrNull { it.profile.url==lookup?.input }
+                        if(known!=null && known.feed.isNotBlank() && !known.hasBaseline)
+                            Text("Find also checks your connected publisher feed for its first entries.",
+                                style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Actions {
+                        Button(onClick={find()},enabled=lookup!=null && !vm.busy,
+                            modifier=Modifier.heightIn(min=48.dp).testTag("umv_follow_account")) {
+                            Text(if(vm.busy) "Finding…" else "Find")
+                        }
+                        if(vm.busy) TextButton(onClick={vm.cancelFind();preview.clear()},modifier=Modifier.heightIn(min=48.dp)) { Text("Cancel lookup") }
+                    }
+                    if(vm.busy) FirstReadSkeleton("Looking for this source")
+                }
+            }
             if(vm.note.isNotBlank()) item(key="note") { StatusLine(vm.note) }
             if(!vm.accountsLoaded && vm.accounts.isEmpty() && vm.readError==null) item(key="loading") { FirstReadSkeleton("Loading your followed accounts") }
             vm.readError?.let { reason -> item(key="load-error") {
@@ -100,15 +143,15 @@ fun FollowingScreen(
                 }
             } }
             if(vm.accountsLoaded && vm.accounts.isEmpty() && vm.readError==null) item(key="empty") {
-                StatePanel("No followed accounts yet","Add a Facebook or Instagram profile. To check for new posts, connect a public feed from its publisher.")
+                StatePanel("Nothing followed yet","Accounts and publishers you find will appear here.")
             }
             items(vm.accounts,key={it.id}) { a ->
-                OutlinedCard(onClick={ vm.select(a.id) },modifier=Modifier.fillMaxWidth().testTag("umv_following_${a.id}")) {
+                OutlinedCard(onClick={ preview.clear(); vm.select(a.id) },modifier=Modifier.fillMaxWidth().testTag("umv_following_${a.id}")) {
                     Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                         Text(a.profile.platform,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
                         Text(a.profile.label,style=MaterialTheme.typography.titleMedium)
                         val source=a.feed.isNotBlank()
-                        Text(if(!source) "Profile only • no connected feed" else if(a.auto) "Checks "+cadenceLabel(a.intervalMinutes) else "Manual checks",
+                        Text(if(!source) "Saved profile" else if(a.auto) "Checks "+cadenceLabel(a.intervalMinutes) else "Manual checks",
                             style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         if(source) TextBadge(if(a.unread==0) "No unread entries" else "${a.unread} unread",a.unread>0)
                     }
@@ -118,17 +161,38 @@ fun FollowingScreen(
             val a=account
             item(key="head") { Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 TextButton(onClick={back()},modifier=Modifier.heightIn(min=48.dp)) { Text("Back to Following") }
-                VaultHeading(a.profile.platform.uppercase(),a.profile.label,if(a.feed.isBlank()) "Profile only" else "Public publisher feed")
-                Actions {
-                    OutlinedButton(onClick={onOpenProfile(a.profile.url)},modifier=Modifier.heightIn(min=48.dp)) { Text("Open profile") }
-                    OutlinedButton(onClick={page="settings"},enabled=!vm.busy,modifier=Modifier.heightIn(min=48.dp).testTag("umv_feed_settings")) { Text("Feed settings") }
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                    val label=a.profile.label.removePrefix("Facebook · ")
+                    Surface(modifier=Modifier.size(44.dp).clearAndSetSemantics {}, shape=CircleShape,
+                        color=MaterialTheme.colorScheme.secondaryContainer) {
+                        Box(contentAlignment=Alignment.Center) {
+                            Text(label.removePrefix("@").take(1).uppercase(), style=MaterialTheme.typography.titleMedium)
+                        }
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(a.profile.platform,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
+                        Text(label,style=MaterialTheme.typography.titleLarge,maxLines=2,overflow=TextOverflow.Ellipsis,
+                            modifier=Modifier.semantics { heading() }.testTag("umv_profile_heading"))
+                    }
                 }
-                if(a.profile.platform=="Facebook") Text("Viewing friends-only posts requires permission in Facebook. UMV cannot read or track them.",
-                    style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Actions {
+                    OutlinedButton(onClick={onOpenProfile(a.profile.url)},modifier=Modifier.heightIn(min=48.dp).testTag("umv_open_profile")) {
+                        Text(if(a.profile.platform=="Publisher") "Open source" else "Open on ${a.profile.platform}")
+                    }
+                    TextButton(onClick={page="settings"},enabled=!vm.busy,modifier=Modifier.heightIn(min=48.dp).testTag("umv_feed_settings")) { Text("Settings") }
+                }
             } }
+            if(a.profile.platform=="Instagram") {
+                val target=InstagramTarget.parse(a.profile.url)
+                if(target!=null) item(key="preview") { InstagramDisplayCard(target,preview) }
+            }
             if(vm.note.isNotBlank()) item(key="note") { StatusLine(vm.note) }
             if(a.feed.isBlank()) item(key="no-feed") {
-                StatePanel("No feed connected","A profile link alone cannot detect posts or save photos. Add an HTTPS feed published by the account owner in Feed settings.")
+                val platform=a.profile.platform
+                Text("Posts", style=MaterialTheme.typography.titleMedium, modifier=Modifier.semantics { heading() })
+                Text(if(platform=="Facebook") "Your Facebook app or browser shows posts you’re allowed to see. UMV can’t list your friends’ posts."
+                    else "Instagram doesn’t provide this account’s posts through a profile preview. Open Instagram to see what the account shares.",
+                    style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 item(key="summary") {
                     Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)) {
@@ -150,8 +214,10 @@ fun FollowingScreen(
                     }
                 }
                 item(key="entries-title") {
-                    Text("Cached entries",style=MaterialTheme.typography.titleLarge,modifier=Modifier.semantics{ heading() })
-                    Text("${a.unread} unread • entries are not offline copies",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Published entries",style=MaterialTheme.typography.titleLarge,modifier=Modifier.semantics{ heading() })
+                    if(vm.postsLoaded && (vm.readError==null || vm.posts.isNotEmpty())) Text(
+                        "Showing ${vm.posts.size} of ${vm.storedPostCount} saved entries · ${a.unread} unread",
+                        style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if(!vm.postsLoaded && vm.posts.isEmpty() && vm.readError==null) item(key="initial") { FirstReadSkeleton("Loading cached entries") }
                 vm.readError?.let { reason -> item(key="entries-error") {
@@ -159,8 +225,9 @@ fun FollowingScreen(
                         OutlinedButton(onClick=vm::retryRead) { Text("Retry") }
                     }
                 } }
-                if(vm.postsLoaded && vm.posts.isEmpty() && vm.readError==null) item(key="empty") {
-                    StatePanel("No cached entries", if(a.checked==0L) "Refresh the feed to establish its first baseline. Older entries won’t be auto-saved." else "The publisher has not returned any entries for this feed.")
+                if(vm.postsLoaded && vm.posts.isEmpty() && vm.readError==null && vm.refreshingId!=a.id) item(key="empty") {
+                    if(a.hasBaseline) StatePanel("No saved entries", "The feed’s last successful check has no entries saved here. That is not a count of the account’s posts.")
+                    else StatePanel("No entries checked yet", "A successful publisher check is needed before UMV can show entries.")
                 }
                 items(vm.posts,key={it.id}) { p ->
                     OutlinedCard(modifier=Modifier.fillMaxWidth()) {
@@ -177,28 +244,18 @@ fun FollowingScreen(
                         }
                     }
                 }
+                if(vm.hasMorePosts) item(key="load-more") {
+                    OutlinedButton(enabled=!vm.busy,onClick=vm::loadMorePosts,
+                        modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("umv_more_posts")) { Text("Load more saved entries") }
+                }
             }
         }
     }
 
-    if(dialog=="add") {
-        val valid=ProfileLinks.parse(handle)!=null
-        val feedOk=addFeed.isBlank() || FeedUrls.publicFeed(addFeed.trim())!=null
-        AlertDialog(onDismissRequest={dialog=""},title={Text("Follow an account")},text={
-            Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(handle,{handle=it},label={Text("Profile")},supportingText={Text("Instagram @handle or a Facebook / Instagram profile URL.")},
-                    modifier=Modifier.fillMaxWidth().testTag("umv_profile_input"),singleLine=true,isError=handle.isNotEmpty()&&!valid)
-                OutlinedTextField(addFeed,{addFeed=it},label={Text("Public feed (optional)")},singleLine=true,isError=!feedOk,
-                    modifier=Modifier.fillMaxWidth(),supportingText={Text(if(feedOk) "Publisher-provided HTTPS RSS, Atom or JSON Feed. No passwords or private links." else "Enter a valid public HTTPS feed URL.")})
-                Text("Following doesn’t fetch anything. You choose when to check the feed.",style=MaterialTheme.typography.bodySmall)
-            }
-        },confirmButton={Button(onClick={vm.add(handle,addFeed);dialog=""},enabled=valid && feedOk && !vm.busy){Text("Follow")}},
-            dismissButton={TextButton(onClick={dialog=""}){Text("Cancel")}})
-    }
     if(dialog=="remove" && account!=null) {
         AlertDialog(onDismissRequest={dialog=""},title={Text("Unfollow ${account.profile.label}?")},
             text={Text("This stops checks and removes this account’s cached entries. Items already in your library are kept.")},
-            confirmButton={TextButton(onClick={vm.remove(account.id);dialog="";page=""}){Text("Unfollow")}},
+            confirmButton={TextButton(onClick={preview.clear();vm.remove(account.id);dialog="";page="";input=""}){Text("Unfollow")}},
             dismissButton={TextButton(onClick={dialog=""}){Text("Keep account")}})
     }
 }
@@ -229,6 +286,8 @@ private fun FeedSettings(
     var consentFor by rememberSaveable { mutableStateOf<String?>(a.feed.trim().takeIf { a.autoSave }) }
     var denied by rememberSaveable { mutableStateOf(false) }
     val perm=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> alerts=ok;denied=!ok }
+    var advanced by rememberSaveable { mutableStateOf(false) }
+    val isPublisher=a.profile.platform=="Publisher"
     val valid=feed.isBlank() || FeedUrls.publicFeed(feed.trim())!=null
     val connected=valid && feed.isNotBlank()
     val active=automatic && connected
@@ -237,9 +296,20 @@ private fun FeedSettings(
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp).testTag("umv_account_settings"),
         verticalArrangement=Arrangement.spacedBy(12.dp)) {
         TextButton(onClick=onBack,modifier=Modifier.heightIn(min=48.dp)) { Text("Cancel") }
-        VaultHeading("ACCOUNT SETTINGS","Feed settings",a.profile.label)
-        OutlinedTextField(feed,{feed=it;consentFor=null;wantsSave=false},modifier=Modifier.fillMaxWidth().testTag("umv_feed_url"),label={Text("Publisher feed")},
-            singleLine=true,isError=!valid,supportingText={Text(if(valid) "Use a public HTTPS RSS, Atom or JSON Feed from the publisher. A profile alone cannot be checked." else "Enter a valid public HTTPS feed URL, or clear it for profile-only mode.")})
+        VaultHeading("FOLLOWING","Account settings",a.profile.label)
+        if(!connected) Text("Background checks and auto-save are available for publisher feeds, not a social profile alone.",
+            style=MaterialTheme.typography.bodyMedium)
+        if(isPublisher) {
+            Text("Source: ${a.profile.url}",style=MaterialTheme.typography.bodySmall)
+        } else {
+            TextButton(onClick={advanced=!advanced},modifier=Modifier.heightIn(min=48.dp).testTag("umv_advanced_source")) {
+                Text(if(advanced) "Hide advanced source" else "Advanced: publisher source")
+            }
+            if(advanced) OutlinedTextField(feed,{feed=it;consentFor=null;wantsSave=false},
+                modifier=Modifier.fillMaxWidth().testTag("umv_feed_url"),label={Text("Publisher feed (optional)")},
+                singleLine=true,isError=!valid,supportingText={Text(if(valid) "An HTTPS RSS, Atom or JSON feed provided by this publisher." else "Enter a valid public HTTPS feed or leave this blank.")})
+        }
+        if(connected) {
         HorizontalDivider()
         Text("Checks",style=MaterialTheme.typography.titleLarge)
         OptionRow("Check in background","Off means manual refresh only. Android may delay a scheduled check.",active,connected) { automatic=it;if(!it) alerts=false }
@@ -274,6 +344,7 @@ private fun FeedSettings(
                 Checkbox(checked=hasConsent,onCheckedChange=null)
                 Text("I confirm this publisher is the source and I have permission to save copies of its eligible photos.",style=MaterialTheme.typography.bodyMedium)
             }
+        }
         }
         if(feed.trim()!=a.feed.trim() || (wantsSave && !a.autoSave) || (automatic && !a.auto))
             StatusLine("New sources and opt-ins start with a silent baseline. Existing entries are not backfilled.")

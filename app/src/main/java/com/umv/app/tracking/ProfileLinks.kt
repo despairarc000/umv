@@ -20,7 +20,22 @@ internal object ProfileLinks {
         "videos","watch","web","www","l.php","login.php","profile.php","photo.php","permalink.php","story.php")
 
     fun parse(input: String): ProfileLink? {
-        val raw=input.trim()
+        val entry=input.trim()
+        val lower=entry.lowercase(Locale.ROOT)
+        val raw=when {
+            lower.startsWith("instagram:") || lower.startsWith("ig:") -> {
+                val h=entry.substringAfter(':').removePrefix("@")
+                if('/' in h || ':' in h)return null
+                return FeedUrls.handle(h)?.let(::saved)
+            }
+            lower.startsWith("facebook:") || lower.startsWith("fb:") -> {
+                val h=entry.substringAfter(':').removePrefix("@")
+                if(!name.matches(h.lowercase(Locale.ROOT)))return null
+                "https://www.facebook.com/$h/"
+            }
+            (hosts+setOf("instagram.com","www.instagram.com")).any { lower.startsWith("$it/") } -> "https://$entry"
+            else -> entry
+        }
         FeedUrls.handle(raw)?.let { return saved(it) }
         if(raw.length !in 1..2048 || raw.any { it.code <= 32 || it.code == 92 }) return null
         val u = runCatching { URI(raw) }.getOrNull() ?: return null

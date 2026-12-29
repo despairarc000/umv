@@ -12,3 +12,5 @@ Evidence and status: docs/QA.md. No unverified device result is promoted to work
 0.3: see `docs/FOLLOWING.md` for social privacy/product limits and `docs/UPDATES.md` for channel identities, non-destructive upgrades and distribution. Feed database/job are in `tracking/`, not VaultStore. The release verifier and regression tests live under `scripts/`, and `viewer/` handles opt-in external preview metadata.
 
 0.4: begin in **Storage** for the external vault. Read `docs/PORTABLE_VAULT.md` (format, index and safety), `docs/FOLLOWING.md` (timers and permission boundary), and `docs/QA.md` before interpreting tests. Code: `portable/`, `tracking/`, `download/`. See `diary/0004.md`.
+
+0.5: account source routing and support table: `docs/FOLLOWING.md`; UI: `tracking/FollowingScreen.kt` and `viewer/`; source resolution: `tracking/AccountLookup.kt`, `tracking/PublisherSources.kt`, `tracking/FeedClient.kt`; local paging: `TrackingStore.postPage`; portable identity: `portable/Catalog.kt`. See `diary/0005.md` and the current source commit’s Actions run for verified results.

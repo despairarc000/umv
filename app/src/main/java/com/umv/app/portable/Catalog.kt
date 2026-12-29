@@ -7,6 +7,7 @@ import com.umv.app.MediaRules
 import com.umv.app.VaultBlobStore
 import com.umv.app.VaultStore
 import com.umv.app.tracking.FeedUrls
+import com.umv.app.tracking.PublisherSources
 import com.umv.app.tracking.ProfileLinks
 import com.umv.app.tracking.TrackingStore
 import java.io.File
@@ -139,8 +140,10 @@ internal object Catalog {
                 when(v["storage"]) { "saved"->blob(v); "bookmark"->need(digest==null && v["extension"]==null,"Invalid bookmark media reference");"missing"->need(v["extension"]==null,"Invalid missing-media reference");else->throw IOException("Unknown media availability") }
             }
             "following"->{ num("id",1);val h=required("handle",100)
-                need(ProfileLinks.parse(ProfileLinks.saved(h).url)?.key==h,"Invalid profile identifier")
                 val feed=required("feed",2048);need(feed.isEmpty()||FeedUrls.publicFeed(feed)!=null,"Invalid public feed")
+                val valid = if(h.startsWith("pub:")) PublisherSources.profile(feed)?.let { it.key==h && it.url==feed }==true
+                    else ProfileLinks.parse(ProfileLinks.saved(h).url)?.key==h
+                need(valid,"Invalid profile identifier")
                 listOf("auto","alerts","baseline","auto_save").forEach{num(it,0,1)}
                 listOf("checked","attempted","wait_until").forEach { num(it) };num("interval_min",15,10080);required("status");required("save_status")
             }
@@ -168,7 +171,7 @@ internal object Catalog {
                         if(v["url"]!=null) emit("  Link: "+line(v["url"]))
                         if(v["storage"]=="saved")emit("  File: "+line(locate(blob(v))))
                     }
-                    "following"->{need(handles.size<24,"Too many followed accounts");val handle=line(v["handle"]);handles[v.getValue("id")!!]=handle;emit("[Following] "+handle);if(!v["feed"].isNullOrEmpty())emit("  Feed: "+line(v["feed"]))}
+                    "following"->{need(handles.size<24,"Too many followed accounts");val key=line(v["handle"]);val handle=if(key.startsWith("pub:")) PublisherSources.profile(v["feed"])?.label ?: "Publisher" else key;handles[v.getValue("id")!!]=handle;emit("[Following] "+handle);if(!v["feed"].isNullOrEmpty())emit("  Feed: "+line(v["feed"]))}
                     "posts"->{emit("[Post] "+line(handles[v["owner"]])+": "+line(v["title"]));if(v["url"]!=null)emit("  Link: "+line(v["url"]))}
                     "download_history"->emit("[Photo activity] "+line(handles[v["owner"]])+": "+line(v["title"])+" ("+line(v["state"])+")")
                 }

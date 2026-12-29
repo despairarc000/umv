@@ -1,5 +1,13 @@
 # Verification and release checklist
 
+## 0.5: account-first Following
+
+Baseline: `dcfeca0b847c313161cbe267baa11f7e22e63b0d`. Both Kotlin/Gradle QA and unsigned stable ran **116 distinct JUnit cases in 20 suites**, no skips or failures in either variant. Ten Python regression checks include the actual keyset SQL/index on synthetic SQLite at 0, 1, 99, 100, 101, 211 and 5,000 entries, mixed with unrelated owners/sources. These are not live account or on-device performance tests.
+
+Reproduce: JDK 17, Gradle 8.10.2 and Android SDK 35; run `python3 -m unittest discover -s scripts/tests -p 'test_*.py'` and `gradle :app:testDebugUnitTest :app:testStableUnitTest :app:lintDebug :app:lintStable :app:assembleDebug :app:assembleStable :app:assembleDebugAndroidTest`. Normal hosted CI builds Rust and the three Android native ABIs before creating the compressed 0.5.0-qa (code 5) artifact. The combined local build completed all 133 tasks; debug and unsigned stable lint each reported zero errors and three warnings (static reference, available space and monochrome launcher icon). The local instrumentation APK contains all eleven mandatory device gate methods. Local Kotlin fallback builds are not the native artifact, and method presence is not execution.
+
+The source commit is marked `[device-qa]` so its **single** ordinary main push uploads the verified QA ZIP and then tries the existing disposable API 35 runtime suite. Check the run for this exact commit before claiming runtime success; uploads and emulator checks have separate outcomes. Mandatory named gates now cover the one-field dashboard, rotation/no second card fetch, 211-entry silent baseline and all three cached pages, local social pointers vs failed sources, cancellation/stale results, and standalone publisher portable restoration with background permissions reset. Previous folder grant, two-DB readback, independent SQL rollback, target size, and navigation gates remain compulsory. All fixtures are synthetic. No personal account, SD provider, battery cadence, live professional API access, or real-device upgrade was tested here. [Source support matrix](FOLLOWING.md) · [Non-destructive update guidance](UPDATES.md).
+
 ## 0.4: portable storage, scoped auto-save and navigation
 
 - Linux build matrix: JDK 17, Gradle 8.10.2, Android API 35. QA and unsigned stable run the same **100 distinct JUnit cases / 17 suites**. Regression cases include verified readback, corrupt/partial blob and commit recovery, a searchable plain-text index, 151 historical entries, overlapping source ticks, byte limits, image validation and UI state transitions. Five Python cases exercise the release gate and the actual additive SQL on used v1 fixtures. These are host results, not proof of Android provider behavior.

@@ -10,10 +10,12 @@ import com.umv.app.portable.PortableVault
 import java.util.UUID
 
 internal data class Account(val id: Long, val handle: String, val feed: String, val auto: Boolean, val alerts: Boolean, val status: String, val checked: Long, val unread: Int,
-    val intervalMinutes:Int=60, val autoSave:Boolean=false, val saveStatus:String="", val pendingPhotos:Int=0) {
-    val profile get() = ProfileLinks.saved(handle)
+    val intervalMinutes:Int=60, val autoSave:Boolean=false, val saveStatus:String="", val pendingPhotos:Int=0, val hasBaseline:Boolean=false) {
+    val profile get() = if (handle.startsWith("pub:")) PublisherSources.profile(feed) ?: ProfileLink(handle,"Publisher","Publisher","") else ProfileLinks.saved(handle)
 }
 internal data class Post(val id: Long, val title: String, val url: String?, val unread: Boolean)
+internal const val POST_PAGE_SIZE = 100
+internal data class PostPage(val rows:List<Post>, val total:Int, val source:String?)
 internal data class Ticket(val id: Long, val rev: Long, val url: String, val baseline: Boolean, val etag: String?, val modified: String?, val collectImages:Boolean=false)
 internal data class Notice(val id: Long, val rev: Long, val count: Int)
 internal data class Save(val message: String, val id: Long? = null)
@@ -72,18 +74,49 @@ internal class TrackingStore private constructor(context: Context, dbName: Strin
     private fun count(db: SQLiteDatabase,sql: String,vararg args: String) = db.rawQuery(sql,args).use { it.moveToFirst();it.getInt(0) }
     fun accounts(): List<Account> = readableDatabase.rawQuery("""SELECT a.id,handle,feed,auto,alerts,status,checked,
         (SELECT COUNT(*) FROM post p WHERE p.owner=a.id AND p.source=a.feed AND p.unread=1),
-        interval_min,auto_save,save_status,(SELECT COUNT(*) FROM photo_work w WHERE w.owner=a.id AND w.state IN ('pending','running'))
+        interval_min,auto_save,save_status,(SELECT COUNT(*) FROM photo_work w WHERE w.owner=a.id AND w.state IN ('pending','running')),a.baseline
         FROM account a ORDER BY handle""", null).use { c -> buildList {
-        while(c.moveToNext()) add(Account(c.getLong(0),c.getString(1),c.getString(2),c.getInt(3)!=0,c.getInt(4)!=0,c.getString(5),c.getLong(6),c.getInt(7),c.getInt(8),c.getInt(9)!=0,c.getString(10),c.getInt(11)))
+        while(c.moveToNext()) add(Account(c.getLong(0),c.getString(1),c.getString(2),c.getInt(3)!=0,c.getInt(4)!=0,c.getString(5),c.getLong(6),c.getInt(7),c.getInt(8),c.getInt(9)!=0,c.getString(10),c.getInt(11),c.getInt(12)!=0))
     } }
-    fun posts(id: Long): List<Post> = readableDatabase.rawQuery("""SELECT p.id,p.title,p.url,p.unread FROM post p JOIN account a
-        ON a.id=p.owner AND a.feed=p.source WHERE a.id=? ORDER BY p.id DESC LIMIT 100""",arrayOf(id.toString())).use { c -> buildList {
-        while(c.moveToNext()) add(Post(c.getLong(0),c.getString(1),c.str(2),c.getInt(3)!=0))
-    } }
+    fun posts(id: Long): List<Post> = postPage(id).rows
+    /** Index (owner,source,id DESC), never OFFSET. Count and page share one snapshot. */
+    fun postPage(id:Long, beforeExclusive:Long?=null, limit:Int=POST_PAGE_SIZE, expectedSource:String?=null):PostPage {
+        require(limit in 1..MAX_HISTORY)
+        return transaction { db ->
+            val source = db.rawQuery("SELECT feed FROM account WHERE id=?", arrayOf(id.toString())).use {
+                if(it.moveToFirst()) it.getString(0) else null
+            } ?: return@transaction PostPage(emptyList(),0,null)
+            if(source!=expectedSource && expectedSource!=null) return@transaction PostPage(emptyList(),0,source)
+            val args = mutableListOf(id.toString(),source)
+            val total = count(db,"SELECT COUNT(*) FROM post WHERE owner=? AND source=?",*args.toTypedArray())
+            val cursor = if(beforeExclusive==null) "" else " AND id<?".also { args+=beforeExclusive.toString() }
+            args+=limit.toString()
+            val rows = db.rawQuery("SELECT id,title,url,unread FROM post WHERE owner=? AND source=?$cursor ORDER BY id DESC LIMIT ?",args.toTypedArray()).use { c ->
+                buildList { while(c.moveToNext()) add(Post(c.getLong(0),c.getString(1),c.str(2),c.getInt(3)!=0)) }
+            }
+            PostPage(rows,total,source)
+        }
+    }
     fun add(raw: String, source: String): Save {
         val profile = ProfileLinks.parse(raw) ?: return Save("Enter an Instagram handle or a Facebook or Instagram profile link")
-        val h = profile.key
         val url = if (source.isBlank()) "" else FeedUrls.publicFeed(source.trim()) ?: return Save("Use a public HTTPS feed URL")
+        return insertProfile(profile,url)
+    }
+    /** The validated endpoint determines publisher identity, never a social handle from page text. */
+    fun addPublisher(source:String):Save {
+        val profile=PublisherSources.profile(source) ?: return Save("Not a supported public publisher address")
+        return insertProfile(profile,profile.url)
+    }
+    /** A short local transaction only; no network here. Reads can never observe half a new source. */
+    fun saveDiscovery(social:String?, found:Discovery.Found, now:Long):Save = transaction {
+        val saved = if(social==null) addPublisher(found.url) else add(social,found.url)
+        val id=saved.id ?: return@transaction saved
+        val ticket=begin(id,false,now,expectedSource=found.url,onlyWithoutBaseline=true) ?: return@transaction saved
+        Save(finish(ticket,found.snapshot,false,now),id)
+    }
+
+    private fun insertProfile(profile:ProfileLink,url:String):Save {
+        val h=profile.key
         var inserted=false
         return transaction { db ->
             val old = db.rawQuery("SELECT id FROM account WHERE handle=?",arrayOf(h)).use { if(it.moveToFirst()) it.getLong(0) else null }
@@ -97,7 +130,7 @@ internal class TrackingStore private constructor(context: Context, dbName: Strin
         }.also { if(inserted)notifyChange() }
     }
     private data class Prefs(val feed:String,val auto:Boolean,val alerts:Boolean,val minutes:Int,val save:Boolean)
-    @Synchronized fun configure(id:Long,source:String,auto:Boolean,alerts:Boolean,intervalMinutes:Int=60,autoSave:Boolean=false):String {
+    @Synchronized fun configure(id:Long,source:String,auto:Boolean,alerts:Boolean,intervalMinutes:Int=60,autoSave:Boolean=false,expectedFeed:String?=null):String {
         if (!RefreshPolicy.valid(intervalMinutes)) return "Choose a whole number of minutes from 15 to 10080"
         val feed=if(source.isBlank()) "" else FeedUrls.publicFeed(source.trim()) ?: return "Use a public HTTPS feed URL"
         if(autoSave && feed.isEmpty()) return "Add an authorized public publisher feed before enabling photo saving"
@@ -106,6 +139,9 @@ internal class TrackingStore private constructor(context: Context, dbName: Strin
             val old=db.rawQuery("SELECT feed,auto,alerts,interval_min,auto_save FROM account WHERE id=?",arrayOf(id.toString())).use { c->
                 if(c.moveToFirst()) Prefs(c.getString(0),c.getInt(1)!=0,c.getInt(2)!=0,c.getInt(3),c.getInt(4)!=0) else null
             } ?: return@transaction "Profile was removed"
+            if(expectedFeed!=null && old.feed!=expectedFeed) return@transaction "Source changed; review the current settings"
+            if (old.feed!=feed && count(db,"SELECT COUNT(*) FROM account WHERE id=? AND handle LIKE 'pub:%'",id.toString())!=0)
+                return@transaction "A publisher address identifies this source. Add a different source separately."
             val next=Prefs(feed,auto && feed.isNotEmpty(),auto && feed.isNotEmpty() && alerts,intervalMinutes,autoSave)
             if(old==next) return@transaction "Following preferences saved"
             edited=true
@@ -141,10 +177,10 @@ internal class TrackingStore private constructor(context: Context, dbName: Strin
         "SELECT id,slot,schedule_gen,interval_min FROM account WHERE auto=1 AND feed<>'' ORDER BY slot",null
     ).use { c-> buildList { while(c.moveToNext()) add(FeedSchedule(c.getLong(0),c.getInt(1),c.getLong(2),c.getInt(3))) } }
     /** Per-source check lease prevents a concurrent manual + scheduled request; edits invalidate in-flight results. */
-    fun begin(id:Long,background:Boolean,now:Long,expectedGeneration:Long?=null):Ticket? = transaction { db ->
+    fun begin(id:Long,background:Boolean,now:Long,expectedGeneration:Long?=null,expectedSource:String?=null,onlyWithoutBaseline:Boolean=false):Ticket? = transaction { db ->
         val ticket=db.rawQuery("""SELECT rev,feed,baseline,etag,modified,auto,wait_until,schedule_gen,auto_save,save_ready,check_until
             FROM account WHERE id=?""",arrayOf(id.toString())).use { c ->
-            if(!c.moveToFirst() || c.getString(1).isEmpty() || background && c.getInt(5)==0 || c.getLong(6)>now ||
+            if(!c.moveToFirst() || c.getString(1).isEmpty() || expectedSource!=null && c.getString(1)!=expectedSource || onlyWithoutBaseline && c.getInt(2)!=0 || background && c.getInt(5)==0 || c.getLong(6)>now ||
                 expectedGeneration!=null && expectedGeneration!=c.getLong(7) || c.getLong(10)>now) null
             else {
                 val save=c.getInt(8)!=0; val arming=save && c.getInt(9)==0
@@ -153,6 +189,10 @@ internal class TrackingStore private constructor(context: Context, dbName: Strin
         } ?: return@transaction null
         db.execSQL("UPDATE account SET rev=?,attempted=?,check_until=? WHERE id=?",arrayOf(ticket.rev,now,now+RefreshPolicy.LEASE_MS,id));ticket
     }.also { if (it != null && publishChanges) PortableVault.changed(app) }
+    fun abandon(t:Ticket) {
+        writableDatabase.update("account",ContentValues().apply { put("check_until",0) },
+            "id=? AND rev=? AND feed=? AND check_until<>0",arrayOf(t.id.toString(),t.rev.toString(),t.url))
+    }
     fun finish(t: Ticket, result: FetchResult, background: Boolean, now: Long): String = transaction { db ->
         val args = arrayOf(t.id.toString(),t.rev.toString(),t.url)
         val state = db.rawQuery("SELECT auto,alerts,auto_save,save_ready,consent_epoch FROM account WHERE id=? AND rev=? AND feed=? AND check_until<>0",args).use {

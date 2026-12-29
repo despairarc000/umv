@@ -21,77 +21,72 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import com.umv.app.ui.FirstReadSkeleton
 
-/**
- * The owner has to choose Load preview or Open on Instagram. No network call occurs on navigation,
- * editing or rotation. Markup lives only in this composition; the Following sync never reads it.
- */
+/** Standalone single-page viewer, including specific post/Reel links from Library. Never a timeline. */
 @Composable
-fun PublicInstagramViewer(input: String, onBack: () -> Unit) {
+internal fun PublicInstagramViewer(input: String, preview: PreviewModel, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
-    var address by remember(input) { mutableStateOf(input) }
+    val context = LocalContext.current
+    var address by rememberSaveable(input) { mutableStateOf(input) }
     val target = remember(address) { InstagramTarget.parse(address) }
+    var noHandler by remember(address) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        TextButton(onClick = onBack) { Text("Back") }
-        Text("Public Instagram viewer", style = MaterialTheme.typography.headlineSmall)
-        OutlinedTextField(
-            value = address, onValueChange = { address = it.take(2048) },
-            label = { Text("Instagram handle or link") },
-            placeholder = { Text("@username or a post link") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("umv_instagram_input")
-        )
+        TextButton(onClick = onBack, modifier=Modifier.heightIn(min=48.dp)) { Text("Back") }
+        Text("Instagram preview", style = MaterialTheme.typography.headlineSmall)
+        OutlinedTextField(value = address, onValueChange = {
+            val next=it.take(2048)
+            if(InstagramTarget.parse(next)?.canonicalUrl!=target?.canonicalUrl) preview.clear()
+            address=next
+        }, label = { Text("Instagram handle or link") }, placeholder = { Text("@handle, post or Reel") }, singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("umv_instagram_input"))
         if (target == null) {
-            Text("Enter a profile, post, or Reel. Stories and private content are not supported.")
+            Text("Enter an Instagram handle or a link to one public page.")
         } else key(target.canonicalUrl) {
-            TargetPreview(target)
+            InstagramDisplayCard(target, preview)
+            OutlinedButton(onClick = { noHandler = !openOnInstagram(context, target) },
+                modifier = Modifier.heightIn(min=48.dp).testTag("umv_instagram_external")) { Text("Open on Instagram") }
+            if (noHandler) Text("No app could open this link.", color = MaterialTheme.colorScheme.error)
         }
     }
 }
 
+/** Accept only canonical target-matched state. Do not read titles, links, images or account data from this card. */
 @Composable
-private fun TargetPreview(target: InstagramTarget) {
-    val context = LocalContext.current
-    var request by remember { mutableIntStateOf(0) }
-    var loading by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf<InstagramCard?>(null) }
-    var noHandler by remember { mutableStateOf(false) }
-    LaunchedEffect(request) {
-        if (request == 0) return@LaunchedEffect
-        result = withContext(Dispatchers.IO) { InstagramPreview.fetch(target) }
-        loading = false
-    }
-
-    Text(target.canonicalUrl, style = MaterialTheme.typography.bodyMedium)
-    Text("Load a text-only card supplied by Meta for this ${target.kind.label}. Meta receives the link and your network address. UMV doesn’t sign in, download media, or check these previews for new posts.",
-        style = MaterialTheme.typography.bodySmall)
-    if (result !is InstagramCard.Loaded) {
-        Button(onClick = { loading = true; result = null; request++ }, enabled = !loading,
-            modifier = Modifier.testTag("umv_instagram_preview")) {
-            Text(if (loading) "Loading…" else if (request > 0) "Retry text preview" else "Load text preview")
-        }
-    }
-    when (val card = result) {
-        is InstagramCard.Loaded -> {
-            val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
-            Text("Instagram • text preview", style = MaterialTheme.typography.titleSmall)
-            Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 2.dp) {
-                AndroidView(factory = { staticCard(it, card.html) }, update = { it.setTextColor(textColor) },
-                    modifier = Modifier.fillMaxWidth().padding(16.dp).testTag("umv_instagram_card"))
+internal fun InstagramDisplayCard(target: InstagramTarget, preview: PreviewModel) {
+    val state = preview.state.forPage(target.canonicalUrl)
+    OutlinedCard(Modifier.fillMaxWidth().testTag("umv_profile_card_section")) {
+        Column(Modifier.padding(14.dp), verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            Text("Public preview · Instagram", style=MaterialTheme.typography.titleSmall)
+            when {
+                state.loading -> FirstReadSkeleton("Loading public preview from Instagram")
+                state.card is InstagramCard.Loaded -> {
+                    val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
+                    key(target.canonicalUrl, state.card) {
+                        AndroidView(factory={staticCard(it, state.card.html)}, update={it.setTextColor(textColor)},
+                            modifier=Modifier.fillMaxWidth().testTag("umv_instagram_card"))
+                    }
+                }
+                else -> {
+                    val problem=state.card as? InstagramCard.Problem
+                    Text(problem?.detail ?: "Load Meta’s text card. Meta receives the page link and your network address.",
+                        style=MaterialTheme.typography.bodySmall,
+                        modifier=Modifier.semantics { liveRegion=LiveRegionMode.Polite })
+                    if (problem != InstagramCard.Problem.LIMITED) {
+                        TextButton(onClick={preview.load(target,retry=problem!=null)},
+                            modifier=Modifier.heightIn(min=48.dp).testTag("umv_instagram_preview")) {
+                            Text(if(problem==null) "Load public preview" else "Retry preview")
+                        }
+                    }
+                }
             }
         }
-        is InstagramCard.Problem -> Text(card.detail, color = MaterialTheme.colorScheme.error)
-        null -> Unit
     }
-    OutlinedButton(onClick = {
-        noHandler = !openOnInstagram(context, target)
-    }, modifier = Modifier.testTag("umv_instagram_external")) { Text("Open on Instagram") }
-    Text("Opens Instagram or your browser for photos, video and sign-in. Its own privacy settings apply.",
-        style = MaterialTheme.typography.labelSmall)
-    if (noHandler) Text("No app could open this link.", color = MaterialTheme.colorScheme.error)
 }
 
 private fun openOnInstagram(context: Context, target: InstagramTarget): Boolean = try {

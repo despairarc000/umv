@@ -2,8 +2,10 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
 RUN = ROOT / "scripts/ci/android-device.sh"
@@ -15,6 +17,35 @@ class DisposableRunnerTests(unittest.TestCase):
         self.assertLess(y.index("name: umv-debug-apk"), y.index("Disposable emulator instrumentation"))
         self.assertIn("run: bash scripts/ci/android-device.sh", y)
         self.assertIn("python3 scripts/verify-device-results.py", RUN.read_text())
+
+    def test_separate_rollback_result_is_required(self):
+        others = ("publisherCatalogRoundTripsAndDoesNotReenableJobs",
+                  "oneInputOpensAccountAndRecreationKeepsItWithoutASecondEditor",
+                  "aRequestedCardSurvivesRecompositionAndRotationWithoutAnotherRequest",
+                  "oneFindReturnsTheBaselineAndAllCachedPagesWithoutDoubleFetchOrBackfill",
+                  "socialProfilesUseNoFeedTransportAndFailureIsNotAPhantomEmptyAccount",
+                  "cancelledResultCannotCreateAccountOrApplyToNewFeed",
+                  "twoDatabasesIncludingPriorSourceReadBackIntoAnEmptyCache",
+                  "realTreeGrantExternalBytesRevokeAndRegrant",
+                  "notificationOpensFollowingAndRecreationKeepsTheDestination",
+                  "threeDestinationsHaveNonoverlapping48dpTargetsAt320dpAndDoubleTextSize")
+        rollback = "duplicateHistoricalIdRollsBackBothDatabases"
+        with tempfile.TemporaryDirectory() as tmp:
+            for status in ("missing", "skipped", "failure", "error", "passed"):
+                with self.subTest(status=status):
+                    suite = ET.Element("testsuite")
+                    for name in others:
+                        ET.SubElement(suite, "testcase", name=name, classname="Fixture")
+                    if status != "missing":
+                        case = ET.SubElement(suite, "testcase", name=rollback, classname="Fixture")
+                        if status != "passed":
+                            ET.SubElement(case, status)
+                    ET.ElementTree(suite).write(Path(tmp) / "results.xml")
+                    run = subprocess.run([sys.executable, str(ROOT / "scripts/verify-device-results.py"), tmp],
+                                         capture_output=True, text=True, timeout=8)
+                    self.assertEqual(run.returncode == 0, status == "passed")
+                    if status != "passed":
+                        self.assertIn(rollback, run.stderr)
 
     def test_synthetic_healthy_and_early_exit_with_diagnostics(self):
         with tempfile.TemporaryDirectory() as td:

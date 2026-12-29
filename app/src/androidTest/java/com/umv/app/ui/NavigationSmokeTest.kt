@@ -30,34 +30,51 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class NavigationSmokeTest {
     private val inst get()=InstrumentationRegistry.getInstrumentation()
-    private fun findTab(label:String, selected:Boolean?=null): AccessibilityNodeInfo? {
-        val root=inst.uiAutomation.rootInActiveWindow ?: return null
-        for(node in root.findAccessibilityNodeInfosByText(label)) {
-            if(node.text?.toString()!=label && node.contentDescription?.toString()!=label) continue
-            var n:AccessibilityNodeInfo?=node
-            while(n!=null) {
-                if(n.isClickable && n.isVisibleToUser && (selected==null || n.isSelected==selected)) return n
-                n=n.parent
+    // Compose exposes tabs as virtual nodes. Its provider need not implement text search, and
+    // an already-selected Role.Tab deliberately has no redundant CLICK accessibility action.
+    // Traverse the actual Android hierarchy: a heading named "Library" is not a tab.
+    private fun findTab(label: String, selected: Boolean, diagnostic: MutableList<String>? = null): AccessibilityNodeInfo? {
+        val root = inst.uiAutomation.rootInActiveWindow ?: return null
+        fun visit(node: AccessibilityNodeInfo, enclosingTab: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            val tab = if (node.collectionItemInfo != null) node else enclosingTab
+            if (node.text?.toString() == label || node.contentDescription?.toString() == label) {
+                val canClick = tab?.let {
+                    it.isClickable && AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK in it.actionList
+                } == true
+                diagnostic?.add("nameVisible=${node.isVisibleToUser}, item=${tab != null}, " +
+                    "itemVisible=${tab?.isVisibleToUser}, selected=${tab?.isSelected}, canClick=$canClick")
+                if (node.isVisibleToUser && tab != null && tab.isVisibleToUser && tab.isEnabled &&
+                    tab.isSelected == selected && (selected || canClick)) return tab
             }
+            for (index in 0 until node.childCount) {
+                val child = node.getChild(index) ?: continue
+                visit(child, tab)?.let { return it }
+            }
+            return null
         }
-        return null
+        return visit(root, null)
     }
-    private fun waitTab(label:String, selected:Boolean?=null): AccessibilityNodeInfo {
-        val deadline=SystemClock.uptimeMillis()+5000
+    private fun waitTab(label: String, selected: Boolean): AccessibilityNodeInfo {
+        val deadline = SystemClock.uptimeMillis() + 5000
         do {
-            findTab(label,selected)?.let { return it }
+            findTab(label, selected)?.let { return it }
             SystemClock.sleep(50)
-        } while(SystemClock.uptimeMillis()<deadline)
-        error("Destination not accessible: $label; selected=$selected")
+        } while (SystemClock.uptimeMillis() < deadline)
+        val diagnostic = mutableListOf<String>()
+        findTab(label, selected, diagnostic)?.let { return it }
+        // Only report states of the fixed destination label, never dump arbitrary screen content.
+        error("Destination not accessible: $label; selected=$selected; matches=$diagnostic")
     }
     @Test fun notificationOpensFollowingAndRecreationKeepsTheDestination() {
         val intent=Intent(inst.targetContext,MainActivity::class.java).putExtra(TrackingJobs.OPEN_FOLLOWING,true)
         ActivityScenario.launch<MainActivity>(intent).use { scene ->
             waitTab("Following",true)
+            waitTab("Library", false)
             scene.recreate()
             waitTab("Following",true)
             assertTrue(waitTab("Library",false).performAction(AccessibilityNodeInfo.ACTION_CLICK))
             waitTab("Library",true)
+            waitTab("Following",false)
         }
     }
     @Test fun threeDestinationsHaveNonoverlapping48dpTargetsAt320dpAndDoubleTextSize() {
