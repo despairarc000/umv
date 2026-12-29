@@ -1,8 +1,8 @@
 {
   "repository": "despairarc000/umv",
-  "verifiedSourceCommit": "93b2975b28546b8b76ff44e3c99e146e9e974e55",
-  "verifiedCiRun": 52414328394,
-  "status": "0.5.0 (code 5) candidate. Exact build, device results and artifact signing receipt belong to the corresponding main push, not the historical verified pointers. See docs/QA.md and .ai-cache/diary/0005.md.",
+  "verifiedSourceCommit": "96fd55d44d7392483cd6f3a6146f771dc9d9f674",
+  "verifiedCiRun": 52436639467,
+  "status": "0.5.0-qa (code 5) verified: full-native APK re-verified and API 35 disposable emulator passed 30/30; physical-device and actual social-account tests remain unverified. docs/QA.md contains exact hashes, links and signer caveat.",
   "currentBase": "dcfeca0b847c313161cbe267baa11f7e22e63b0d",
-  "verifiedArtifact": 18099198043
+  "verifiedArtifact": 18109167527
 }
