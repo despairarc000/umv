@@ -153,4 +153,64 @@ class VaultIntegrationTest {
             assertEquals(0, store.storageHealth().abandonedParts)
         }
     }
+    private fun generatedPhoto(): ByteArray {
+        val bitmap = android.graphics.Bitmap.createBitmap(2, 2, android.graphics.Bitmap.Config.ARGB_8888)
+        return try {
+            java.io.ByteArrayOutputStream().also {
+                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }.toByteArray()
+        } finally { bitmap.recycle() }
+    }
+
+    @Test fun publisherPhotoRequiresFinalConsentAndReceiptsSurviveRestartWithoutDuplicateRows() {
+        val bytes = generatedPhoto()
+        fun commit(store: VaultStore, op: String, permit: Boolean): Long? {
+            val staged = store.stageFeedPhoto(bytes.inputStream()) {}
+            return try {
+                assertEquals(2, com.umv.app.download.PhotoFile.inspect(staged.temp, "image/png").width)
+                store.commitFeedPhoto(op, staged, "Published photo", "press.example", "image/png") {
+                    if (permit) it() else null
+                }
+            } finally { store.discardFeedPhoto(staged) }
+        }
+        var id: Long
+        VaultStore(context).use { store ->
+            assertNull(commit(store,"edition-1", false))
+            assertNull(store.savedFeedPhoto("edition-1")); assertTrue(store.all().isEmpty())
+            assertEquals(0, store.storageHealth().abandonedParts)
+            id = requireNotNull(commit(store,"edition-1", true))
+            assertArrayEquals(bytes, File(requireNotNull(store.find(id)?.file)).readBytes())
+            store.favorite(id,true)
+        }
+        VaultStore(context).use { store ->
+            assertEquals(id, store.savedFeedPhoto("edition-1"))
+            assertEquals(id, commit(store, "edition-1", true))
+            assertEquals(id, commit(store, "same-photo-next-edition", true))
+            assertEquals(1, store.all().size); assertTrue(requireNotNull(store.find(id)).favorite)
+            val health = store.storageHealth()
+            assertEquals(0, health.missingRows); assertEquals(0, health.untrackedBlobs); assertEquals(0, health.abandonedParts)
+            File(requireNotNull(store.find(id)?.file)).delete()
+            assertNull(store.savedFeedPhoto("edition-1"))
+            assertEquals(id, commit(store,"edition-1", true))
+            assertTrue(requireNotNull(store.find(id)).favorite)
+        }
+    }
+
+    @Test fun failedPhotoReceiptRollsBackTheRowAndDoesNotPublishBlob() {
+        VaultStore(context).use { store ->
+            val fixture = generatedPhoto()
+            store.writableDatabase.execSQL("CREATE TRIGGER fixture_fail BEFORE INSERT ON feed_photo_receipts BEGIN SELECT RAISE(ABORT,'test'); END")
+            val staged = store.stageFeedPhoto(fixture.inputStream()) {}
+            try {
+                try {
+                    store.commitFeedPhoto("fixture", staged, "Never visible", "press.example", "image/png") { it() }
+                    fail("Receipt failure cannot report success")
+                } catch (_: android.database.sqlite.SQLiteException) { /* expected */ }
+            } finally { store.discardFeedPhoto(staged) }
+            assertNull(store.savedFeedPhoto("fixture")); assertTrue(store.all().isEmpty())
+            assertEquals(0, store.storageHealth().untrackedBlobs)
+            assertEquals(0, store.storageHealth().abandonedParts)
+        }
+    }
+
 }

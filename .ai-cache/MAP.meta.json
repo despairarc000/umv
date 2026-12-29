@@ -1,8 +1,8 @@
 {
   "repository": "despairarc000/umv",
-  "verifiedSourceCommit": "84277acb5d7b7762f489982681c13627d67373d4",
-  "verifiedCiRun": 52235430920,
-  "status": "0.3 baseline 9380182: see docs/QA.md and .ai-cache/diary/0003.md for this source and remaining gates. The verifiedSourceCommit, verifiedCiRun and verifiedArtifact fields retain the last separately recorded full-native 0.2 build until a newer receipt is recorded.",
-  "currentBase": "9380182b356681ab4b4ceab8a73aca968961176d",
-  "verifiedArtifact": 18026465765
+  "verifiedSourceCommit": "93b2975b28546b8b76ff44e3c99e146e9e974e55",
+  "verifiedCiRun": 52414328394,
+  "status": "0.4.0 (code 4) source candidate on the exact prior verified 0.3 release above. Its GitHub Actions record and QA artifact receipt, not this historical pointer, establish hosted build and emulator outcomes. See docs/QA.md and .ai-cache/diary/0004.md.",
+  "currentBase": "93b2975b28546b8b76ff44e3c99e146e9e974e55",
+  "verifiedArtifact": 18099198043
 }

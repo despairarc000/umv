@@ -13,6 +13,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,72 +77,63 @@ internal fun FavoriteControl(item: MediaItem, pending: Boolean, onClick: () -> U
 internal fun LibraryScreen(
     model: VaultViewModel, state: LazyGridState, grid: Boolean,
     onToggleLayout: () -> Unit, onAdd: () -> Unit, onFilters: () -> Unit,
-    onFollowing: () -> Unit, onInstagram: () -> Unit, onUpdates: () -> Unit
+    onInstagram: () -> Unit, onUpdates: () -> Unit
 ) {
-    var menu by remember { mutableStateOf(false) }
+    var menu by rememberSaveable { mutableStateOf(false) }
+    val read = readPresentation(model.hasLibrarySnapshot, model.loading, model.libraryError != null)
     val cards = grid && LocalDensity.current.fontScale < 1.35f
     Column(Modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text("Vault", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            actions = {
-                TextButton(onClick = onToggleLayout) { Text(if (cards) "List" else "Grid") }
-                TextButton(
-                    enabled = !model.importing && !model.exporting,
-                    onClick = onAdd,
-                    modifier = Modifier.testTag("umv_add")
-                ) { Text("＋ Add") }
-                Box {
-                    TextButton(onClick = { menu = true }, modifier = Modifier.testTag("umv_vault_menu")) { Text("More") }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("Following") }, onClick = { menu = false; onFollowing() })
-                        DropdownMenuItem(text = { Text("Instagram preview") }, onClick = { menu = false; onInstagram() })
-                        DropdownMenuItem(text = { Text("Updates") }, onClick = { menu = false; onUpdates() })
-                    }
-                }
-            }
-        )
         LazyVerticalGrid(
             columns = if (cards) GridCells.Adaptive(minSize = 156.dp) else GridCells.Fixed(1),
             state = state,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item(key = "toolbar", span = { GridItemSpan(maxLineSpan) }) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    VaultHeading("UNIVERSAL MEDIA VAULT", "Library", "Your offline media and web bookmarks.")
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Button(enabled=!model.importing && !model.exporting, onClick=onAdd, modifier=Modifier.heightIn(min=48.dp).testTag("umv_add")) { Text("Add media") }
+                        Box {
+                            OutlinedButton(onClick={menu=true}, modifier=Modifier.heightIn(min=48.dp).testTag("umv_vault_menu")) { Text("More") }
+                            DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                                DropdownMenuItem(text={Text(if(grid) "Use list view" else "Use grid view")},onClick={menu=false;onToggleLayout()})
+                                DropdownMenuItem(text={Text("Instagram preview")},onClick={menu=false;onInstagram()})
+                                DropdownMenuItem(text={Text("Updates")},onClick={menu=false;onUpdates()})
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         model.filters.search, { model.updateFilters(model.filters.copy(search = it)) },
                         modifier = Modifier.fillMaxWidth().testTag("umv_search"),
                         singleLine = true,
-                        label = { Text("Search titles, sites and URLs") },
+                        label = { Text("Search library") },
+                        placeholder = { Text("Title, site or URL") },
                         trailingIcon = if (model.filters.search.isNotBlank()) ({
                             TextButton(onClick = { model.updateFilters(model.filters.copy(search = "")) }) { Text("Clear") }
                         }) else null
                     )
                     // One quick access row. Less common controls are in the filter form.
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
                             selected = model.filters.availability == null,
                             onClick = { model.updateFilters(model.filters.copy(availability = null)) },
-                            label = { Text("All media") }
+                            modifier = Modifier.heightIn(min=48.dp), label = { Text("All media") }
                         )
                         listOf(MediaAvailability.OFFLINE, MediaAvailability.BOOKMARK, MediaAvailability.MISSING).forEach { availability ->
                             FilterChip(
                                 selected = model.filters.availability == availability,
                                 onClick = { model.updateFilters(model.filters.copy(availability = availability)) },
-                                label = { Text(availability.label()) }
+                                modifier = Modifier.heightIn(min=48.dp), label = { Text(availability.label()) }
                             )
                         }
                     }
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = onFilters, modifier = Modifier.testTag("umv_filter")
                         ) {
@@ -157,9 +150,13 @@ internal fun LibraryScreen(
                     if (model.filters.hasNarrowing) {
                         TextButton(onClick = { model.updateFilters(VaultFilters()) }) { Text("Clear all filters") }
                     }
-                    if (model.loading || model.opening) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (read == ReadPresentation.UPDATING || model.opening) {
+                        Text(if (model.opening) "Opening item…" else "Updating results. Showing the previous library view.",
+                            style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier=Modifier.semantics { liveRegion=LiveRegionMode.Polite })
+                    }
                     val count = model.entries.size
-                    if (count > 0) Text(
+                    if (count > 0 && !model.loading && model.libraryError == null) Text(
                         if (model.nextCursor != null) "$count+ matches" else "$count ${if (count == 1) "item" else "items"}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -167,6 +164,16 @@ internal fun LibraryScreen(
                 }
             }
 
+            if (read == ReadPresentation.FIRST_READ) item(key="initial",span={ GridItemSpan(maxLineSpan) }) {
+                FirstReadSkeleton("Loading your library")
+            }
+            model.libraryError?.let { message ->
+                item(key="error",span={GridItemSpan(maxLineSpan)}) {
+                    StatePanel("Library unavailable", message + if(model.entries.isEmpty()) "" else " Your previous results are still shown.") {
+                        OutlinedButton(onClick={ if(model.nextCursor!=null && model.entries.isNotEmpty()) model.loadMore() else model.refresh() }) { Text("Retry") }
+                    }
+                }
+            }
             if (model.entries.isEmpty() && !model.loading && model.libraryError == null) {
                 item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
@@ -196,17 +203,6 @@ internal fun LibraryScreen(
                     onFavorite = { model.favorite(item) }
                 )
             }
-            model.libraryError?.let { message ->
-                item(key = "error", span = { GridItemSpan(maxLineSpan) }) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(message, color = MaterialTheme.colorScheme.error)
-                        OutlinedButton(onClick = {
-                            if (model.entries.isNotEmpty() && model.nextCursor != null) model.loadMore()
-                            else model.refresh()
-                        }) { Text("Retry") }
-                    }
-                }
-            }
             if (model.nextCursor != null && model.libraryError == null) {
                 item(key = "more", span = { GridItemSpan(maxLineSpan) }) {
                     OutlinedButton(
@@ -222,7 +218,7 @@ internal fun LibraryScreen(
 private fun MediaTile(item: MediaItem, grid: Boolean, model: VaultViewModel, onOpen: () -> Unit, onFavorite: () -> Unit) {
     Card(
         Modifier.fillMaxWidth().testTag("umv_item_${item.id}").clickable(
-            enabled = !model.opening,
+            enabled = !model.opening && model.showingRequestedResults,
             role = Role.Button, onClickLabel = "Open media", onClick = onOpen
         )
     ) {
@@ -230,13 +226,13 @@ private fun MediaTile(item: MediaItem, grid: Boolean, model: VaultViewModel, onO
             MediaThumbnail(item, model, Modifier.fillMaxWidth().aspectRatio(1.4f))
             Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 TileDetails(item)
-                FavoriteControl(item, item.id in model.favoritesPending, onFavorite)
+                FavoriteControl(item, !model.showingRequestedResults || item.id in model.favoritesPending, onFavorite)
             }
         } else Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             MediaThumbnail(item, model, Modifier.width(84.dp).height(84.dp))
             Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 TileDetails(item)
-                FavoriteControl(item, item.id in model.favoritesPending, onFavorite)
+                FavoriteControl(item, !model.showingRequestedResults || item.id in model.favoritesPending, onFavorite)
             }
         }
     }
@@ -250,7 +246,7 @@ private fun TileDetails(item: MediaItem) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         val date = remember(item.added) { DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.added)) }
         Text(date, style = MaterialTheme.typography.labelSmall)
-        if (!item.viewed) Text("New", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+        if (!item.viewed) Text("Unopened", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
     }
 }
 
@@ -302,9 +298,14 @@ internal fun AddMediaDialog(onDismiss: () -> Unit, onFiles: () -> Unit, onLink: 
     )
 }
 
+private val FilterFormSaver = listSaver<VaultFilters, String>(
+    save={ listOf(it.search,it.source.orEmpty(),it.type.name,it.age.name,it.availability?.name.orEmpty(),it.favorite.toString(),it.unopened.toString(),it.oldest.toString()) },
+    restore={ v-> VaultFilters(v[0],v[1].ifEmpty { null },MediaType.valueOf(v[2]),Age.valueOf(v[3]),v[4].takeIf { it.isNotEmpty() }?.let(MediaAvailability::valueOf),v[5].toBoolean(),v[6].toBoolean(),v[7].toBoolean()) }
+)
+
 @Composable
 internal fun FilterDialog(filters: VaultFilters, sources: List<String>, onChange: (VaultFilters) -> Unit, onDismiss: () -> Unit) {
-    var form by remember { mutableStateOf(filters) }
+    var form by rememberSaveable(stateSaver=FilterFormSaver) { mutableStateOf(filters) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Library filters") },
@@ -336,9 +337,10 @@ internal fun FilterDialog(filters: VaultFilters, sources: List<String>, onChange
 @Composable
 private fun <T> ChoiceRow(title: String, choices: List<T>, selected: T, label: (T) -> String, select: (T) -> Unit) {
     Text(title, style = MaterialTheme.typography.titleSmall)
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    @OptIn(ExperimentalLayoutApi::class)
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         choices.forEach { item ->
-            FilterChip(item == selected, { select(item) }, label = { Text(label(item)) })
+            FilterChip(item == selected, { select(item) }, modifier=Modifier.heightIn(min=48.dp), label = { Text(label(item)) })
         }
     }
 }

@@ -22,13 +22,17 @@ internal class VaultBlobStore(
         if (!root.isDirectory && !root.mkdirs()) throw IOException("Cannot create vault storage")
     }
 
-    fun stage(input: InputStream, checkCancelled: () -> Unit = {}): Staged {
+    fun stage(input: InputStream, checkCancelled: () -> Unit = {}): Staged =
+        stageAtMost(input, maxBytes, checkCancelled)
+
+    fun stageAtMost(input: InputStream, limit: Long, checkCancelled: () -> Unit = {}): Staged {
+        require(limit in 1..maxBytes)
         ensureRoot()
         val temp = File.createTempFile("import-", ".part", root)
         try {
             val hash = MessageDigest.getInstance("SHA-256")
             val total = temp.outputStream().use { output ->
-                val count = transfer(input, output, hash, maxBytes, checkCancelled)
+                val count = transfer(input, output, hash, limit, checkCancelled)
                 require(count > 0) { "Empty file" }
                 output.fd.sync()
                 count

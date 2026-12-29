@@ -1,5 +1,11 @@
 # UMV development sequence
 
+## Current slice: portable vault (0.4)
+
+**Implemented:** external structured archive and verified empty-only restore; human-readable index; per-feed manual/1h/12h/24h/custom checks and opt-in direct photo saving; three top-level destinations. [Format and recovery](PORTABLE_VAULT.md) · [Following](FOLLOWING.md) · [verification](QA.md). Prior 0.2/0.3 entries below are historical.
+
+**Next evidence:** exercised OS tree-picker/provider matrix including removable SD and constrained free space; timed delivery/reboot on a disposable physical phone; user-controlled same-key stable upgrade rehearsal. Do not replace QA signers or clear a real vault. Tagging/collections, optional media types with explicit permissions and better archive retention tools remain distinct future work.
+
 ## Current slice: usable local vault
 
 The 0.2 slice prioritizes keeping actual authorized photos/videos offline rather than presenting bookmarks as completed files. Shared files and the document chooser use the same typed intake pipeline. Explicit offline/online/missing state, attach/repair/export, pagination, filtered sessions, cancellation and recovery behaviors are implemented; [QA](QA.md) defines evidence and outstanding checks.

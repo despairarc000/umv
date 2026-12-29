@@ -1,6 +1,7 @@
 package com.umv.app
 
 import android.content.ContentValues
+import com.umv.app.portable.PortableVault
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
@@ -26,7 +27,7 @@ data class MediaItem(
 data class LibraryPage(val items: List<MediaItem>, val next: LibraryCursor?)
 data class StorageHealth(val missingRows: Int, val untrackedBlobs: Int, val abandonedParts: Int, val retainedBytes: Long)
 
-class VaultStore(context: Context) : SQLiteOpenHelper(context, "vault.db", null, 2) {
+class VaultStore(context: Context) : SQLiteOpenHelper(context, "vault.db", null, 3) {
     private val app = context
     private val blobs = VaultBlobStore(File(app.filesDir, "media"))
 
@@ -48,6 +49,12 @@ class VaultStore(context: Context) : SQLiteOpenHelper(context, "vault.db", null,
             viewed INTEGER NOT NULL DEFAULT 0, mime TEXT, byte_size INTEGER)""")
         db.execSQL("CREATE INDEX media_added ON media(added)")
         db.execSQL("CREATE INDEX media_file ON media(file)")
+        createPhotoReceipts(db)
+    }
+
+    private fun createPhotoReceipts(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS feed_photo_receipts(
+            op_key TEXT PRIMARY KEY NOT NULL, media_id INTEGER NOT NULL, digest TEXT NOT NULL)""")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -57,6 +64,7 @@ class VaultStore(context: Context) : SQLiteOpenHelper(context, "vault.db", null,
             db.execSQL("ALTER TABLE media ADD COLUMN byte_size INTEGER")
             db.execSQL("CREATE INDEX IF NOT EXISTS media_file ON media(file)")
         }
+        if (oldVersion < 3) createPhotoReceipts(db)
     }
 
     private data class Row(
@@ -163,7 +171,11 @@ class VaultStore(context: Context) : SQLiteOpenHelper(context, "vault.db", null,
     }
 
     private inline fun attempt(action: () -> ImportResult): ImportResult = try {
-        action()
+        action().also { result ->
+            // action has left the DB/blob lock; a failed/duplicate intake isn't a new revision.
+            if (result.status == ImportStatus.SAVED || result.status == ImportStatus.REPAIRED ||
+                result.status == ImportStatus.ATTACHED) PortableVault.changed(app)
+        }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: SecurityException) {
@@ -242,7 +254,10 @@ class VaultStore(context: Context) : SQLiteOpenHelper(context, "vault.db", null,
                 // Bookmark classification can change to the actual type, but its URL/history are preserved.
                 if (previous?.path != null) {
                     val old = blobs.resolve(previous.path)
-                    require(old?.name == staged.digest) { "Choose the original local file to repair this item" }
+                    val expected = old?.name ?: previous.identity.takeIf { it.startsWith("file:") }?.removePrefix("file:")
+                    require(expected == staged.digest || (expected == null && previous.url != null && previous.path == "unavailable:${previous.id}")) {
+                        "Choose the original local file to repair this item"
+                    }
                 }
                 val previouslyValid = previous?.path?.let { path ->
                     blobs.resolve(path)?.let { blobs.valid(it, staged.digest, staged.bytes, checkCancelled) }
@@ -253,6 +268,9 @@ class VaultStore(context: Context) : SQLiteOpenHelper(context, "vault.db", null,
                 if (previous == null) {
                     ImportResult(ImportStatus.SAVED, insert(identity, name?.takeIf { it.isNotBlank() }?.take(200)
                         ?: kind.name.lowercase(), "Local", kind, null, destination.absolutePath, mime, staged.bytes))
+                } else if (previouslyValid && previous.path == destination.absolutePath &&
+                    previous.mime != null && previous.bytes == staged.bytes) {
+                    ImportResult(ImportStatus.DUPLICATE, previous.id)
                 } else {
                     val values = ContentValues().apply {
                         put("file", destination.absolutePath)
@@ -265,14 +283,80 @@ class VaultStore(context: Context) : SQLiteOpenHelper(context, "vault.db", null,
                     check(updated == 1) { "The library item changed before import completed" }
                     val status = when {
                         previous.path == null && previous.url != null -> ImportStatus.ATTACHED
-                        !previouslyValid -> ImportStatus.REPAIRED
-                        else -> ImportStatus.DUPLICATE
+                        else -> ImportStatus.REPAIRED // includes a legacy row whose MIME/length was restored
                     }
                     ImportResult(status, previous.id)
                 }
             } finally { blobs.discard(staged) }
         }
     }
+
+    /**
+     * Only for explicit publisher JPEG/PNG enclosures. Network staging lives outside all database
+     * and import locks and never accepts an arbitrary path. The existing URI importer stays content-only.
+     */
+    internal fun stageFeedPhoto(input: java.io.InputStream, check: () -> Unit): VaultBlobStore.Staged =
+        blobs.stageAtMost(input, com.umv.app.download.PublicPhotoPolicy.MAX_BYTES, check)
+
+    internal fun discardFeedPhoto(staged: VaultBlobStore.Staged) = blobs.discard(staged)
+
+    private fun photoReceipt(opKey: String): Pair<Long, String>? = readableDatabase.rawQuery(
+        "SELECT media_id,digest FROM feed_photo_receipts WHERE op_key=?", arrayOf(opKey)
+    ).use { c -> if (c.moveToFirst()) c.getLong(0) to c.getString(1) else null }
+
+    /** Verify the receipt names the same bytes, not a reused SQLite row id, before skipping a retry. */
+    internal fun savedFeedPhoto(opKey: String): Long? = synchronized(writeLock) {
+        val (id, digest) = photoReceipt(opKey) ?: return@synchronized null
+        val row = queryRow("id", id.toString()) ?: return@synchronized null
+        val file = row.path?.let(blobs::resolve) ?: return@synchronized null
+        id.takeIf { file.name == digest && blobs.valid(file, digest, row.bytes) }
+    }
+
+    internal fun commitFeedPhoto(
+        opKey: String, staged: VaultBlobStore.Staged, title: String, sourceHost: String, mime: String,
+        guardedCommit: ((() -> Long) -> Long?)
+    ): Long? = synchronized(writeLock) {
+        require(com.umv.app.download.PublicPhotoPolicy.opaqueKey(opKey))
+        require(com.umv.app.download.PublicPhotoPolicy.mime(mime) == mime)
+        require(staged.bytes in 1..com.umv.app.download.PublicPhotoPolicy.MAX_BYTES)
+        // Only the narrow transport's private staging file may be published; never accept URI/path text.
+        require(staged.temp.parentFile?.canonicalFile == File(app.filesDir, "media").canonicalFile &&
+            staged.temp.name.startsWith("import-") && staged.temp.name.endsWith(".part") &&
+            staged.temp.canonicalFile == staged.temp.absoluteFile && staged.temp.length() == staged.bytes)
+        val old = photoReceipt(opKey)
+        require(old == null || old.second == staged.digest) { "Publisher changed a completed photo" }
+        val identity = "file:${staged.digest}"
+        val destination = checkNotNull(blobs.resolve(staged.digest))
+        // Verify an existing blob outside the queue's consent lock/DB transaction; the vault's write
+        // lock prevents another importer from swapping it in between. No network work occurs here.
+        val alreadyPublished = blobs.valid(destination, staged.digest, staged.bytes)
+        guardedCommit {
+            val db = writableDatabase
+            db.beginTransaction()
+            try {
+                val existing = queryRow("identity", identity) ?: queryRow("file", destination.absolutePath)
+                val id = if (existing != null) {
+                    check(db.update("media", ContentValues().apply {
+                        put("file", destination.absolutePath); put("byte_size", staged.bytes); put("mime", mime)
+                        put("kind", Kind.IMAGE.name)
+                    }, "id=?", arrayOf(existing.id.toString())) == 1) { "Vault row changed" }
+                    existing.id
+                } else insert(identity, title.filter { it.code >= 32 && Character.getType(it) != Character.FORMAT.toInt() }
+                    .take(200).ifBlank { "Publisher photo" }, sourceHost, Kind.IMAGE, null,
+                    destination.absolutePath, mime, staged.bytes)
+                val values = ContentValues().apply {
+                    put("op_key", opKey); put("media_id", id); put("digest", staged.digest)
+                }
+                if (db.insertWithOnConflict("feed_photo_receipts", null, values, SQLiteDatabase.CONFLICT_REPLACE) == -1L)
+                    throw SQLiteException("Could not record photo")
+                if (!alreadyPublished && !staged.temp.renameTo(destination)) throw IOException("Could not publish photo")
+                // If the process is killed between rename and commit, only recoverable digest-named
+                // bytes remain. Retry verifies and reuses them; no fake row or early receipt survives.
+                db.setTransactionSuccessful()
+                id
+            } finally { db.endTransaction() }
+        }
+    }.also { if (it != null) PortableVault.changed(app) }
 
     /** Called only with a destination explicitly chosen via Android's CreateDocument contract. */
     fun exportLocalCopy(id: Long, destination: Uri): Long = synchronized(writeLock) {
@@ -306,15 +390,15 @@ class VaultStore(context: Context) : SQLiteOpenHelper(context, "vault.db", null,
     fun viewed(id: Long) = updateFlag(id, "viewed", true)
     private fun updateFlag(id: Long, field: String, value: Boolean) = synchronized(writeLock) {
         writableDatabase.update("media", ContentValues().apply { put(field, if (value) 1 else 0) },
-            "id = ?", arrayOf(id.toString()))
-    }
+            "id = ? AND $field <> ?", arrayOf(id.toString(), if (value) "1" else "0"))
+    }.also { if (it > 0) PortableVault.changed(app) }
 
     // Kept for source compatibility. No deletion UI until a reversible removal/export flow exists.
     // Never erase a media blob here: another row may refer to it or it may be the user's only copy.
     fun remove(item: MediaItem) = synchronized(writeLock) {
-        val row = queryRow("id", item.id.toString()) ?: return@synchronized
+        val row = queryRow("id", item.id.toString()) ?: return@synchronized 0
         if (row.added == item.added && row.url == item.url && row.title == item.title) {
             writableDatabase.delete("media", "id = ? AND identity = ?", arrayOf(item.id.toString(), row.identity))
-        }
-    }
+        } else 0
+    }.also { if (it > 0) PortableVault.changed(app) }
 }

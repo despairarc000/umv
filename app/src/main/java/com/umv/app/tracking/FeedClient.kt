@@ -60,7 +60,7 @@ internal object FeedClient {
                     }
                 }
                 val raw = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(out.toByteArray())).toString()
-                val rows = try { FeedParser.parse(raw) } catch (_: Exception) {
+                val rows = try { FeedParser.parse(raw,if(t.collectImages) t.url else null) } catch (_: Exception) {
                     return FetchResult.Failure("Could not read this feed; use a UTF-8 RSS, Atom or JSON Feed")
                 }
                 return FetchResult.Snapshot(rows,header(r.header("ETag")),header(r.header("Last-Modified")))

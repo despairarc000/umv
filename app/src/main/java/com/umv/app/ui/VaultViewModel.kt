@@ -76,6 +76,9 @@ internal class VaultViewModel(application: Application) : AndroidViewModel(appli
         private set
     var loading by mutableStateOf(true)
         private set
+    private var displayedFilters by mutableStateOf<VaultFilters?>(null)
+    val hasLibrarySnapshot: Boolean get() = displayedFilters != null
+    val showingRequestedResults: Boolean get() = displayedFilters == filters
     var loadingMore by mutableStateOf(false)
         private set
     var libraryError by mutableStateOf<String?>(null)
@@ -126,10 +129,12 @@ internal class VaultViewModel(application: Application) : AndroidViewModel(appli
     fun refresh(reset: Boolean = false, debounce: Boolean = false) {
         val generation = ++pageGeneration
         pageJob?.cancel()
-        val requested = filters.query()
+        val requestedFilters = filters
+        val requested = requestedFilters.query()
         activeQuery = requested
         val desired = if (reset) PAGE_SIZE else entries.size.coerceAtLeast(PAGE_SIZE)
-        if (reset) entries = emptyList()
+        // Keep the last successful snapshot (including an empty one) until this
+        // query finishes. Current rows are identified as previous results while loading.
         nextCursor = null
         loading = true
         loadingMore = false
@@ -153,6 +158,7 @@ internal class VaultViewModel(application: Application) : AndroidViewModel(appli
                 }
                 if (generation != pageGeneration) return@launch
                 entries = rows
+                displayedFilters = requestedFilters
                 nextCursor = cursor
                 sources = sites
             } catch (cancelled: CancellationException) {

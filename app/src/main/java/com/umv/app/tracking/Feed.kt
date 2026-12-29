@@ -11,8 +11,22 @@ import org.xml.sax.InputSource
 import org.xml.sax.SAXException
 import org.xml.sax.helpers.DefaultHandler
 
-/** Public publisher feed metadata only. Never load attachments or HTML. */
-internal data class FeedEntry(val key: String, val title: String, val url: String?)
+/** Parsing records explicit metadata only; it performs no network, image extraction or HTML discovery. */
+internal data class FeedEntry(val key: String, val title: String, val url: String?, val images: List<FeedImage> = emptyList())
+internal data class FeedImage(val url: String, val mime: String)
+internal const val MAX_IMAGES_PER_ENTRY = 3
+internal const val MAX_IMAGE_BYTES = 8L * 1024 * 1024
+internal fun feedImage(source: String?, raw: String?, mime: String?, length: String?): FeedImage? {
+    val feed = FeedUrls.publicFeed(source) ?: return null
+    val address = FeedUrls.publicFeed(raw) ?: return null
+    val type = mime?.trim()?.lowercase(Locale.ROOT)
+    if (type != "image/jpeg" && type != "image/png") return null
+    if (length != null && length.trim().toLongOrNull()?.let { it in 1..MAX_IMAGE_BYTES } != true) return null
+    // Prefer missing signed media to collecting credentials. Reject every image query, not just known token names.
+    val target = URI(address)
+    if (target.rawQuery != null || !target.host.equals(URI(feed).host, true)) return null
+    return FeedImage(address, type)
+}
 internal const val MAX_BYTES = 512 * 1024
 internal const val MAX_ENTRIES = 250
 internal const val MAX_HISTORY = 5000
@@ -71,16 +85,16 @@ internal object FeedUrls {
 }
 
 internal object FeedParser {
-    fun parse(text: String): List<FeedEntry> {
+    fun parse(text: String, source: String? = null): List<FeedEntry> {
         require(text.length <= MAX_BYTES) { "Feed is too large" }
         val raw = text.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
-        if (raw.startsWith("{")) return json(raw)
+        if (raw.startsWith("{")) return json(raw,source)
         // Decode as validated UTF-8 first. Never give the parser input bytes, an external URI or a DTD.
         require(raw.startsWith("<") && !raw.contains("<!DOCTYPE", true) && !raw.contains("<!ENTITY", true)) { "Expected a public feed without document declarations" }
         val result = mutableListOf<FeedEntry>()
         var kind = ""; val stack = mutableListOf<String>()
         var inEntry = false; var channel = false; var count = 0; var title = ""; var key = ""; var link = ""
-        var field = ""; val value = StringBuilder()
+        var field = ""; val value = StringBuilder(); val images = linkedMapOf<String, FeedImage>()
         val handler = object : DefaultHandler() {
             override fun resolveEntity(publicId: String?, systemId: String?): InputSource = throw SAXException("External entities are unsupported")
             override fun startElement(uri: String, localName: String, qName: String, attrs: Attributes) {
@@ -97,8 +111,16 @@ internal object FeedParser {
                 if ((kind == "atom" && uri == "http://www.w3.org/2005/Atom" && stack == listOf("feed","entry")) ||
                     (kind == "rss" && uri.isEmpty() && stack == listOf("rss","channel","item"))) {
                     require(++count <= MAX_ENTRIES) { "Feed has too many entries" }
-                    inEntry = true; title = ""; key = ""; link = ""; field = ""
+                    inEntry = true; title = ""; key = ""; link = ""; field = ""; images.clear()
                 } else if (inEntry && stack.size == (if (kind == "atom") 3 else 4)) {
+                    if (images.size < MAX_IMAGES_PER_ENTRY) {
+                        val rawImage = when {
+                            kind == "rss" && uri.isEmpty() && tag == "enclosure" -> attrs.getValue("url")
+                            kind == "atom" && uri == "http://www.w3.org/2005/Atom" && tag == "link" && attrs.getValue("rel") == "enclosure" -> attrs.getValue("href")
+                            else -> null
+                        }
+                        if (rawImage != null) feedImage(source,rawImage,attrs.getValue("type"),attrs.getValue("length"))?.let { images[it.url] = it }
+                    }
                     if (kind == "rss" && uri.isEmpty() && tag in setOf("title","guid","link") ||
                         kind == "atom" && uri == "http://www.w3.org/2005/Atom" && tag in setOf("title","id")) {
                         field = tag; value.setLength(0)
@@ -116,7 +138,7 @@ internal object FeedParser {
                     field = ""
                 }
                 if (inEntry && stack.size == (if (kind == "atom") 2 else 3)) {
-                    result.add(entry(key,title,link)); inEntry = false
+                    result.add(entry(key,title,link,images.values.toList())); inEntry = false
                 }
                 stack.removeAt(stack.lastIndex)
             }
@@ -126,7 +148,7 @@ internal object FeedParser {
         require(kind == "atom" || channel) { "Missing RSS channel" }
         return result.distinctBy { it.key }
     }
-    private fun json(raw: String): List<FeedEntry> {
+    private fun json(raw: String, source: String?): List<FeedEntry> {
         // Android's JSONTokener descends recursively. Bound nesting before handing it untrusted input.
         var quoted = false; var escaped = false; var depth = 0
         for (c in raw) {
@@ -150,14 +172,24 @@ internal object FeedParser {
         require(items.length() <= MAX_ENTRIES)
         return (0 until items.length()).map { n ->
             val i = items.getJSONObject(n)
-            entry(i.opt("id") as? String ?: "",i.opt("title") as? String ?: "", (i.opt("url") as? String).orEmpty().ifBlank { (i.opt("external_url") as? String).orEmpty() })
+            val images = linkedMapOf<String,FeedImage>()
+            i.optJSONArray("attachments")?.let { attachments ->
+                // A giant attachments array is not a reason to spend more work on this item.
+                for (j in 0 until minOf(attachments.length(), 32)) {
+                    if (images.size >= MAX_IMAGES_PER_ENTRY) break
+                    val a = attachments.optJSONObject(j) ?: continue
+                    val size = if (a.has("size_in_bytes")) a.opt("size_in_bytes")?.toString().orEmpty() else null
+                    feedImage(source,a.opt("url") as? String,a.opt("mime_type") as? String,size)?.let { images[it.url] = it }
+                }
+            }
+            entry(i.opt("id") as? String ?: "",i.opt("title") as? String ?: "", (i.opt("url") as? String).orEmpty().ifBlank { (i.opt("external_url") as? String).orEmpty() },images.values.toList())
         }.distinctBy { it.key }
     }
-    private fun entry(id: String, title: String, rawUrl: String): FeedEntry {
+    private fun entry(id: String, title: String, rawUrl: String, images: List<FeedImage>): FeedEntry {
         val url = FeedUrls.web(rawUrl.trim())
         val stable = id.trim().ifBlank { url.orEmpty() }
         require(stable.length in 1..2048) { "Entry lacks a usable stable ID or permalink" }
         val caption = title.replace(Regex("[\\p{Cntrl}\\s]+"), " ").trim().take(360)
-        return FeedEntry(stable, caption.ifBlank { "Untitled post" }, url)
+        return FeedEntry(stable, caption.ifBlank { "Untitled post" }, url, images)
     }
 }

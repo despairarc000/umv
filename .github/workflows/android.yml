@@ -55,19 +55,27 @@ jobs:
           python3 scripts/verify-apk.py --apk "$apk" --build-tools "$tools" \
             --channel qa --commit "$GITHUB_SHA" --output app/build/outputs/apk/debug/receipt.txt
       - name: Disposable emulator instrumentation (opt-in)
-        if: github.event_name == 'workflow_dispatch' && inputs.run_emulator_tests
+        # One normal push may explicitly request the existing disposable test job. No duplicate dispatch.
+        # On push, only this public repository's main branch can opt in; unmarked pushes/PRs keep the previous policy.
+        if: (github.event_name == 'workflow_dispatch' && inputs.run_emulator_tests) || (github.event_name == 'push' && github.repository == 'despairarc000/umv' && github.ref == 'refs/heads/main' && github.event.repository.private == false && contains(github.event.head_commit.message, '[device-qa]'))
         shell: bash
         run: |
           set -euo pipefail
+          test -c /dev/kvm
+          if ! test -w /dev/kvm; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
           test -r /dev/kvm && test -w /dev/kvm
           sdkmanager "emulator" "system-images;android-35;google_apis;x86_64"
           echo no | avdmanager create avd -n umv-ci -k "system-images;android-35;google_apis;x86_64" --force
           "$ANDROID_HOME/emulator/emulator" -avd umv-ci -no-window -noaudio -no-boot-anim -gpu swiftshader_indirect -no-snapshot >/tmp/umv-emulator.log 2>&1 &
           trap 'adb emu kill || true' EXIT
-          adb wait-for-device
+          timeout 180 adb wait-for-device
           timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 5; done'
           adb shell input keyevent 82
-          gradle --no-daemon :app:connectedDebugAndroidTest
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          gradle --no-daemon -Pandroid.testInstrumentationRunnerArguments.umvDisposable=true :app:connectedDebugAndroidTest
+          python3 scripts/verify-device-results.py app/build/outputs/androidTest-results
       - uses: actions/upload-artifact@v4
         with:
           name: umv-debug-apk
